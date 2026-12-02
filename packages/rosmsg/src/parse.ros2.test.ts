@@ -1198,4 +1198,95 @@ string<=10[<=5] up_to_five_strings_up_to_ten_characters_each
       },
     ]);
   });
+
+  // rosbag2 writes service and action topic schemas as an empty root section followed by the
+  // .srv or .action source and the message definitions it depends on.
+  it("parses service definitions into request and response types", () => {
+    const messageDefinition = `
+    ================================================================================
+    SRV: example_msgs/srv/SetTarget
+    # Unqualified types refer to the service's package
+    Point target
+    ---
+    uint8 ERROR_NONE = 0
+    bool ok
+    ================================================================================
+    MSG: example_msgs/Point
+    float64 x
+    `;
+    expect(parse(messageDefinition, { ros2: true })).toEqual([
+      {
+        name: "example_msgs/srv/SetTarget_Request",
+        definitions: [
+          { name: "target", type: "example_msgs/Point", isComplex: true, isArray: false },
+        ],
+      },
+      {
+        name: "example_msgs/srv/SetTarget_Response",
+        definitions: [
+          {
+            name: "ERROR_NONE",
+            type: "uint8",
+            isConstant: true,
+            value: 0,
+            valueText: "0",
+          },
+          { name: "ok", type: "bool", isComplex: false, isArray: false },
+        ],
+      },
+      {
+        name: "example_msgs/Point",
+        definitions: [{ name: "x", type: "float64", isComplex: false, isArray: false }],
+      },
+    ]);
+  });
+
+  it("keeps empty service and action parts", () => {
+    const messageDefinition = `
+    ================================================================================
+    SRV: std_srvs/srv/Trigger
+    ---
+    bool success
+    `;
+    expect(parse(messageDefinition, { ros2: true })).toEqual([
+      { name: "std_srvs/srv/Trigger_Request", definitions: [] },
+      {
+        name: "std_srvs/srv/Trigger_Response",
+        definitions: [{ name: "success", type: "bool", isComplex: false, isArray: false }],
+      },
+    ]);
+  });
+
+  it("parses action definitions into goal, result and feedback types", () => {
+    const messageDefinition = `
+    ================================================================================
+    ACTION: example_msgs/action/Fibonacci
+    int32 order
+    ---
+    int32[] sequence
+    ---
+    int32[] partial_sequence
+    `;
+    expect(parse(messageDefinition, { ros2: true })).toEqual([
+      {
+        name: "example_msgs/action/Fibonacci_Goal",
+        definitions: [{ name: "order", type: "int32", isComplex: false, isArray: false }],
+      },
+      {
+        name: "example_msgs/action/Fibonacci_Result",
+        definitions: [{ name: "sequence", type: "int32", isComplex: false, isArray: true }],
+      },
+      {
+        name: "example_msgs/action/Fibonacci_Feedback",
+        definitions: [{ name: "partial_sequence", type: "int32", isComplex: false, isArray: true }],
+      },
+    ]);
+  });
+
+  it.each([
+    ["SRV: example_msgs/srv/Bad\nstring data", /Expected 1 '---' separator\(s\).*found 0/],
+    ["ACTION: example_msgs/action/Bad\nint32 a\n---\nint32 b", /Expected 2 '---'.*found 1/],
+  ])("rejects interface definitions with the wrong number of parts: %s", (definition, error) => {
+    expect(() => parse(definition, { ros2: true })).toThrow(error);
+  });
 });
