@@ -1,7 +1,5 @@
 import type { MessageDefinition } from "@foxglove/message-definition";
 
-import { resolveMessageDefinition } from "./resolveMessageDefinition";
-
 const ROS_FIELD_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
 const ROS_TYPE_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_/]*$/;
 const PRIMITIVE_TYPES = new Set([
@@ -79,7 +77,6 @@ export function validateMessageDefinitionsForCodegen(
       assertValidRosFieldName(field.name);
       if (field.isComplex === true) {
         assertValidRosTypeName(field.type);
-        resolveMessageDefinition(definitions, field.type);
       } else {
         assertValidRosPrimitiveTypeName(field.type);
       }

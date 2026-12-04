@@ -186,51 +186,29 @@ function getterFunction(field: MessageDefinitionField, typeName: string): string
   const fieldSize =
     field.isComplex === true ? undefined : fixedSizeTypes.get(field.type as FixedSizeTypes);
 
-  if (field.isArray === true) {
-    const arrLen = field.arrayLength;
-    if (arrLen != undefined) {
-      // total size is known, which means we should use a builtin array reader
-      if (fieldSize != undefined) {
-        return `
-          // ${field.type}[${arrLen}] ${field.name}
-          get [${JSON.stringify(field.name)}]() {
-            const offset = this.__${field.name}$offset(this.#view, this.#offset);
-            return deserializers.${field.type}Array(this.#view, offset, ${arrLen});
-          }`;
-      } else {
-        // fixed size array of complex size items
-        return `
-        // ${field.type}[${arrLen}] ${field.name}
-          get [${JSON.stringify(field.name)}]() {
-            const offset = this.__${field.name}$offset(this.#view, this.#offset);
-            return deserializers.fixedArray(this.#view, offset, ${arrLen}, ${readerFn}, ${sizeFn});
-          }`;
-      }
-    } else {
-      // total size is known, which means we should use a builtin array reader
-      if (fieldSize != undefined) {
-        return `
-          // ${field.type}[] ${field.name}
-          get [${JSON.stringify(field.name)}]() {
-            const offset = this.__${field.name}$offset(this.#view, this.#offset);
-            const len = this.#view.getUint32(offset, true);
-            return deserializers.${field.type}Array(this.#view, offset + 4, len);
-          }`;
-      } else {
-        return `
-          // ${field.type}[] ${field.name}
-          get [${JSON.stringify(field.name)}]() {
-            const offset = this.__${field.name}$offset(this.#view, this.#offset);
-            return deserializers.dynamicArray(this.#view, offset, ${readerFn}, ${sizeFn});
-          }`;
-      }
-    }
+  let prefix = "";
+  let body: string;
+  if (field.isArray !== true) {
+    body = `return ${readerFn}(this.#view, offset);`;
   } else {
-    return `get [${JSON.stringify(field.name)}]() {
-        const offset = this.__${field.name}$offset(this.#view, this.#offset);
-        return ${readerFn}(this.#view, offset);
-      }`;
+    const length = field.arrayLength;
+    prefix = `\n          // ${field.type}[${length ?? ""}] ${field.name}\n          `;
+    if (fieldSize != undefined && length != undefined) {
+      body = `return deserializers.${field.type}Array(this.#view, offset, ${length});`;
+    } else if (fieldSize != undefined) {
+      body = `const len = this.#view.getUint32(offset, true);
+            return deserializers.${field.type}Array(this.#view, offset + 4, len);`;
+    } else if (length != undefined) {
+      body = `return deserializers.fixedArray(this.#view, offset, ${length}, ${readerFn}, ${sizeFn});`;
+    } else {
+      body = `return deserializers.dynamicArray(this.#view, offset, ${readerFn}, ${sizeFn});`;
+    }
   }
+
+  return `${prefix}get [${JSON.stringify(field.name)}]() {
+        const offset = this.__${field.name}$offset(this.#view, this.#offset);
+        ${body}
+      }`;
 }
 
 // Create a SerializedMessageReader
