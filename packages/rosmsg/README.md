@@ -218,6 +218,41 @@ Prints:
 ]
 ```
 
+## ROS 2 Service and Action Definitions
+
+rosbag2 records service events (`<pkg>/srv/<Name>_Event`) and action topics with a schema that
+describes the service or action: an `SRV:` or `ACTION:` section holding the `.srv` or `.action`
+source. With `ros2: true`, `parse` splits these sections at their `---` separators into the
+`_Request` and `_Response` types of a service, or the `_Goal`, `_Result` and `_Feedback` types of
+an action.
+
+The recorded type itself, such as the service event, is defined by rosidl convention rather than by
+the schema. `addRos2InterfaceTypes` adds it, root first, given the recorded type name:
+
+```Typescript
+import { addRos2InterfaceTypes, parse } from "@foxglove/rosmsg";
+
+const definitionStr = `
+================================================================================
+SRV: std_srvs/srv/Trigger
+---
+bool success
+string message`;
+
+const messageDefinition = addRos2InterfaceTypes(
+  "std_srvs/srv/Trigger_Event",
+  parse(definitionStr, { ros2: true }),
+);
+// messageDefinition[0] is std_srvs/srv/Trigger_Event, with fields `info`
+// (service_msgs/msg/ServiceEventInfo), `request` and `response`
+```
+
+It handles service events, the action `_SendGoal_Event`, `_GetResult_Event` and
+`_FeedbackMessage` types, and `action_msgs/msg/GoalStatusArray` and
+`action_msgs/srv/CancelGoal_Event` recorded with the definition of the action they belong to. For
+other types it returns the definitions unchanged. It also accepts definitions parsed from a
+`ros2idl` schema.
+
 ## ROS 2 IDL Support
 
 See (`@foxglove/ros2idl-parser`)[https://github.com/foxglove/omgidl/packages/ros2idl-parser] for our implementation of `ros2idl` schema support.

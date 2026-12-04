@@ -1,0 +1,104 @@
+import { parse } from "./parse";
+import { addRos2InterfaceTypes } from "./ros2InterfaceTypes";
+
+const DELIMITER = "=".repeat(80);
+
+const TRIGGER_SCHEMA = [DELIMITER, "SRV: std_srvs/srv/Trigger", "---", "bool success"].join("\n");
+const FIBONACCI_SCHEMA = [
+  DELIMITER,
+  "ACTION: example_msgs/action/Fibonacci",
+  "int32 order",
+  "---",
+  "int32[] sequence",
+  "---",
+  "int32[] partial_sequence",
+].join("\n");
+
+const names = (typeName: string, schema: string) =>
+  addRos2InterfaceTypes(typeName, parse(schema, { ros2: true })).map(
+    (definition) => definition.name,
+  );
+
+describe("addRos2InterfaceTypes", () => {
+  it.each([
+    ["std_srvs/srv/Trigger_Event", TRIGGER_SCHEMA, "service_msgs/msg/ServiceEventInfo"],
+    [
+      "example_msgs/action/Fibonacci_SendGoal_Event",
+      FIBONACCI_SCHEMA,
+      "example_msgs/action/Fibonacci_SendGoal_Request",
+    ],
+    [
+      "example_msgs/action/Fibonacci_GetResult_Event",
+      FIBONACCI_SCHEMA,
+      "example_msgs/action/Fibonacci_GetResult_Response",
+    ],
+    [
+      "example_msgs/action/Fibonacci_FeedbackMessage",
+      FIBONACCI_SCHEMA,
+      "unique_identifier_msgs/msg/UUID",
+    ],
+  ])("adds %s as the root type", (typeName, schema, addedDependency) => {
+    const result = names(typeName, schema);
+    expect(result[0]).toEqual(typeName);
+    expect(result).toContain(addedDependency);
+  });
+
+  it.each([
+    ["a regular message type", "std_msgs/msg/String", "string data"],
+    ["a service event without its service", "example_msgs/srv/Other_Event", TRIGGER_SCHEMA],
+    [
+      "an action service event without its action",
+      "example_msgs/action/Other_SendGoal_Event",
+      FIBONACCI_SCHEMA,
+    ],
+  ])("returns the definitions unchanged for %s", (_description, typeName, schema) => {
+    const definitions = parse(schema, { ros2: true });
+    expect(addRos2InterfaceTypes(typeName, definitions)).toBe(definitions);
+  });
+
+  it("prefers definitions from the schema over added ones", () => {
+    const schema = [
+      TRIGGER_SCHEMA,
+      DELIMITER,
+      "MSG: service_msgs/msg/ServiceEventInfo",
+      "uint8 event_type",
+    ].join("\n");
+    const definitions = addRos2InterfaceTypes(
+      "std_srvs/srv/Trigger_Event",
+      parse(schema, { ros2: true }),
+    );
+    const info = definitions.filter(
+      (definition) => definition.name === "service_msgs/msg/ServiceEventInfo",
+    );
+    expect(info).toEqual([
+      {
+        name: "service_msgs/msg/ServiceEventInfo",
+        definitions: [expect.objectContaining({ name: "event_type" })],
+      },
+    ]);
+  });
+
+  // rosbag2 records these types with the owning action's definition when it can tell which action
+  // the topic belongs to, and with their own definition otherwise.
+  it.each(["action_msgs/msg/GoalStatusArray", "action_msgs/srv/CancelGoal_Event"])(
+    "uses the standard definition of %s recorded with an action's definition",
+    (typeName) => {
+      const result = names(typeName, FIBONACCI_SCHEMA);
+      expect(result[0]).toEqual(typeName);
+      expect(result).not.toContain("example_msgs/action/Fibonacci_Goal");
+    },
+  );
+
+  it("keeps action_msgs types recorded with their own definition", () => {
+    const definitions = parse(
+      [
+        "GoalStatus[] status_list",
+        DELIMITER,
+        "MSG: action_msgs/GoalStatus",
+        "int8 recorded_status",
+      ].join("\n"),
+      { ros2: true },
+    );
+    expect(addRos2InterfaceTypes("action_msgs/msg/GoalStatusArray", definitions)).toBe(definitions);
+  });
+});
