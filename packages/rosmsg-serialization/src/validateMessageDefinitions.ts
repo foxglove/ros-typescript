@@ -56,6 +56,15 @@ function assertValidArrayLength(arrayLength: number | undefined): void {
 export function validateMessageDefinitionsForCodegen(
   definitions: readonly MessageDefinition[],
 ): void {
+  const names = new Set<string | undefined>();
+  for (const type of definitions) {
+    if (names.has(type.name)) {
+      throw new Error(
+        type.name == undefined ? "multiple unnamed types" : `Duplicate ROS type '${type.name}'`,
+      );
+    }
+    names.add(type.name);
+  }
   for (const type of definitions) {
     if (type.name != undefined) {
       assertValidRosTypeName(type.name);
