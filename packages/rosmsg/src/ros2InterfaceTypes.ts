@@ -207,10 +207,10 @@ function definitionsForType(
  * definitions parsed from a recorded schema.
  *
  * rosbag2 records service events (`<pkg>/srv/<Name>_Event`) and action topics with a schema that
- * describes the service or action, e.g. a `SRV:` or `ACTION:` section parsed by
- * `parse(text, { ros2: true })`, or an IDL file parsed by `@foxglove/ros2idl-parser`. The recorded
- * type itself, such as the service event or `<pkg>/action/<Name>_FeedbackMessage`, is defined by
- * rosidl convention rather than by the schema, so it is added here.
+ * describes the service or action: a `SRV:` or `ACTION:` section, parsed by
+ * `parse(text, { ros2: true })`. The recorded type itself, such as the service event or
+ * `<pkg>/action/<Name>_FeedbackMessage`, is defined by rosidl convention rather than by the schema,
+ * so it is added here.
  *
  * `action_msgs/msg/GoalStatusArray` and `action_msgs/srv/CancelGoal_Event` are recorded either
  * with their own definition or with the definition of the action they belong to. In the latter

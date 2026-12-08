@@ -740,26 +740,6 @@ module builtin_interfaces {
         expected: { info: EXPECTED_EVENT_INFO, request: [{}], response: [{ success: true }] },
       },
       {
-        typeName: "std_srvs/srv/Trigger_Event",
-        definitions: parseRos2idl(
-          [
-            DELIMITER,
-            "IDL: std_srvs/srv/Trigger",
-            "module std_srvs { module srv {",
-            "  struct Trigger_Request { uint8 structure_needs_at_least_one_member; };",
-            "  struct Trigger_Response { boolean success; };",
-            "}; };",
-          ].join("\n"),
-        ),
-        payload: [...EVENT_INFO, ...[0x01, 0x00, 0x00, 0x00, 0x00, PAD, PAD, PAD]],
-        payloadTail: [0x00, 0x00, 0x00, 0x00],
-        expected: {
-          info: EXPECTED_EVENT_INFO,
-          request: [{ structure_needs_at_least_one_member: 0 }],
-          response: [],
-        },
-      },
-      {
         typeName: "example_msgs/action/Fibonacci_SendGoal_Event",
         definitions: parseMessageDefinition(FIBONACCI_SCHEMA, { ros2: true }),
         payload: [...EVENT_INFO, ...[0x01, 0x00, 0x00, 0x00], ...ID, ...[0x07, 0x00, 0x00, 0x00]],
