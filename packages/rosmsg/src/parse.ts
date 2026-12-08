@@ -23,7 +23,7 @@ const ROS1_GRAMMAR = Grammar.fromCompiled(ros1Rules);
  * Header of a ROS 2 `.srv` or `.action` section, as written by rosbag2 for service and action
  * topics, e.g. `SRV: std_srvs/srv/Trigger`.
  */
-const ROS2_INTERFACE_HEADER = /^(?<kind>SRV|ACTION): (?<name>[^ ]+)\s*(?:#.+)?$/;
+const ROS2_INTERFACE_HEADER = /^(?<kind>SRV|ACTION): (?<name>[^\s#]+)\s*(?:#.*)?$/;
 const INTERFACE_PART_SEPARATOR = /^---\s*(?:#.*)?$/;
 
 /** Name suffixes of the message types generated from each part of an interface definition. */

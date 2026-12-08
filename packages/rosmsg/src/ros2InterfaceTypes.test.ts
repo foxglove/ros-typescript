@@ -45,15 +45,26 @@ describe("addRos2InterfaceTypes", () => {
 
   it.each([
     ["a regular message type", "std_msgs/msg/String", "string data"],
-    ["a service event without its service", "example_msgs/srv/Other_Event", TRIGGER_SCHEMA],
     [
-      "an action service event without its action",
+      "a service event recorded with its own definition",
+      "example_msgs/srv/Other_Event",
+      "service_msgs/ServiceEventInfo info",
+    ],
+    ["an empty schema", "example_msgs/action/Other_SendGoal_Event", ""],
+  ])("returns the definitions unchanged for %s", (_description, typeName, schema) => {
+    const definitions = parse(schema, { ros2: true, skipTypeFixup: true });
+    expect(addRos2InterfaceTypes(typeName, definitions)).toBe(definitions);
+  });
+
+  it.each([
+    ["example_msgs/srv/Other_Event", TRIGGER_SCHEMA, /example_msgs\/srv\/Other_Request/],
+    [
       "example_msgs/action/Other_SendGoal_Event",
       FIBONACCI_SCHEMA,
+      /example_msgs\/action\/Other_Goal/,
     ],
-  ])("returns the definitions unchanged for %s", (_description, typeName, schema) => {
-    const definitions = parse(schema, { ros2: true });
-    expect(addRos2InterfaceTypes(typeName, definitions)).toBe(definitions);
+  ])("throws for %s without its service or action parts", (typeName, schema, missing) => {
+    expect(() => addRos2InterfaceTypes(typeName, parse(schema, { ros2: true }))).toThrow(missing);
   });
 
   it("prefers definitions from the schema over added ones", () => {

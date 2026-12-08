@@ -250,8 +250,9 @@ const messageDefinition = addRos2InterfaceTypes(
 It handles service events, the action `_SendGoal_Event`, `_GetResult_Event` and
 `_FeedbackMessage` types, and `action_msgs/msg/GoalStatusArray` and
 `action_msgs/srv/CancelGoal_Event` recorded with the definition of the action they belong to. For
-other types it returns the definitions unchanged. It also accepts definitions parsed from a
-`ros2idl` schema.
+other types it returns the definitions unchanged. It throws when the definitions describe neither
+the recorded type nor the service or action it is built from. It also accepts definitions parsed
+from a `ros2idl` schema.
 
 ## ROS 2 IDL Support
 

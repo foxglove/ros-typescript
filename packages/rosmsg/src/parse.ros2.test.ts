@@ -1283,6 +1283,19 @@ string<=10[<=5] up_to_five_strings_up_to_ten_characters_each
     ]);
   });
 
+  it.each(["\t# comment", "#comment"])(
+    "ignores a comment after the interface name: %j",
+    (comment) => {
+      const definitions = parse(`SRV: std_srvs/srv/Trigger${comment}\n---\nbool success`, {
+        ros2: true,
+      });
+      expect(definitions.map((definition) => definition.name)).toEqual([
+        "std_srvs/srv/Trigger_Request",
+        "std_srvs/srv/Trigger_Response",
+      ]);
+    },
+  );
+
   it.each([
     ["SRV: example_msgs/srv/Bad\nstring data", /Expected 1 '---' separator\(s\).*found 0/],
     ["ACTION: example_msgs/action/Bad\nint32 a\n---\nint32 b", /Expected 2 '---'.*found 1/],

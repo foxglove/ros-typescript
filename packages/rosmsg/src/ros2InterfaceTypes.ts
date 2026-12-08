@@ -221,7 +221,9 @@ function definitionsForType(
  * @param definitions Definitions parsed from the recorded schema
  * @returns The definitions with the root type `typeName` first, as message readers expect. Returns
  * `definitions` unchanged when `typeName` is not a service or action type, when the definitions
- * already contain `typeName`, or when they lack the service or action parts it is built from.
+ * already contain `typeName`, or when they start with an unnamed root definition of their own.
+ * @throws If `typeName` is a service or action type, and the definitions have no root definition
+ * and lack the service or action parts it is built from
  */
 export function addRos2InterfaceTypes(
   typeName: string,
@@ -243,8 +245,16 @@ export function addRos2InterfaceTypes(
   }
 
   const forType = definitionsForType(typeName);
-  if (forType?.requires.every((name) => names.has(name)) !== true) {
+  if (forType == undefined) {
     return definitions;
+  }
+  const missing = forType.requires.filter((name) => !names.has(name));
+  if (missing.length > 0) {
+    // An unnamed first definition is the recorded type's own definition.
+    if (definitions[0] != undefined && definitions[0].name == undefined) {
+      return definitions;
+    }
+    throw new Error(`Missing definition of ${missing.join(", ")} for ${typeName}`);
   }
   // Definitions from the schema take precedence over the added ones, except for the root.
   const [root, ...dependencies] = forType.added;
