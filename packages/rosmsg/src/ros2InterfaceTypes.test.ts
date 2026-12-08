@@ -101,4 +101,27 @@ describe("addRos2InterfaceTypes", () => {
     );
     expect(addRos2InterfaceTypes("action_msgs/msg/GoalStatusArray", definitions)).toBe(definitions);
   });
+
+  it("adds the service event root to action_msgs/srv/CancelGoal_Event recorded with its own definition", () => {
+    const schema = [
+      DELIMITER,
+      "SRV: action_msgs/srv/CancelGoal",
+      "GoalInfo goal_info",
+      "---",
+      "int8 return_code",
+      "GoalInfo[] goals_canceling",
+      DELIMITER,
+      "MSG: action_msgs/GoalInfo",
+      "unique_identifier_msgs/UUID goal_id",
+      DELIMITER,
+      "MSG: unique_identifier_msgs/UUID",
+      "uint8[16] uuid",
+    ].join("\n");
+    const result = names("action_msgs/srv/CancelGoal_Event", schema);
+    expect(result.slice(0, 2)).toEqual([
+      "action_msgs/srv/CancelGoal_Event",
+      "service_msgs/msg/ServiceEventInfo",
+    ]);
+    expect(result).toContain("action_msgs/srv/CancelGoal_Request");
+  });
 });

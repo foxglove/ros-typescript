@@ -214,7 +214,8 @@ function definitionsForType(
  *
  * `action_msgs/msg/GoalStatusArray` and `action_msgs/srv/CancelGoal_Event` are recorded either
  * with their own definition or with the definition of the action they belong to. In the latter
- * case their standard definitions are returned.
+ * case their standard definitions are returned. In the former, they are handled like any other
+ * message or service event.
  *
  * @param typeName The recorded type, e.g. a channel's schema name
  * @param definitions Definitions parsed from the recorded schema
@@ -232,11 +233,13 @@ export function addRos2InterfaceTypes(
   }
 
   const actionInterfaceDefinitions = ACTION_INTERFACE_DEFINITIONS.get(typeName);
-  if (actionInterfaceDefinitions != undefined) {
-    const describesAction = definitions.some(
+  if (
+    actionInterfaceDefinitions != undefined &&
+    definitions.some(
       (definition) => definition.name != undefined && ACTION_PART_NAME.test(definition.name),
-    );
-    return describesAction ? actionInterfaceDefinitions : definitions;
+    )
+  ) {
+    return actionInterfaceDefinitions;
   }
 
   const forType = definitionsForType(typeName);
