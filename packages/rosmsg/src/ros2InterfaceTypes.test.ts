@@ -67,26 +67,45 @@ describe("addRos2InterfaceTypes", () => {
     expect(() => addRos2InterfaceTypes(typeName, parse(schema, { ros2: true }))).toThrow(missing);
   });
 
-  it("prefers definitions from the schema over added ones", () => {
-    const schema = [
-      TRIGGER_SCHEMA,
-      DELIMITER,
-      "MSG: service_msgs/msg/ServiceEventInfo",
-      "uint8 event_type",
-    ].join("\n");
-    const definitions = addRos2InterfaceTypes(
-      "std_srvs/srv/Trigger_Event",
-      parse(schema, { ros2: true }),
-    );
-    const info = definitions.filter(
-      (definition) => definition.name === "service_msgs/msg/ServiceEventInfo",
-    );
-    expect(info).toEqual([
-      {
-        name: "service_msgs/msg/ServiceEventInfo",
-        definitions: [expect.objectContaining({ name: "event_type" })],
-      },
-    ]);
+  // rosbag2 names message dependencies without `/msg/`.
+  it.each(["service_msgs/msg/ServiceEventInfo", "service_msgs/ServiceEventInfo"])(
+    "prefers definitions from the schema over added ones: %s",
+    (schemaName) => {
+      const schema = [TRIGGER_SCHEMA, DELIMITER, `MSG: ${schemaName}`, "uint8 event_type"].join(
+        "\n",
+      );
+      const definitions = addRos2InterfaceTypes(
+        "std_srvs/srv/Trigger_Event",
+        parse(schema, { ros2: true }),
+      );
+      const info = definitions.find(
+        (definition) => definition.name === "service_msgs/msg/ServiceEventInfo",
+      );
+      expect(info?.definitions).toEqual([expect.objectContaining({ name: "event_type" })]);
+    },
+  );
+
+  it("moves typeName first when the definitions contain it elsewhere", () => {
+    const request = { name: "pkg/srv/X_Request", definitions: [] };
+    const root = { name: "pkg/srv/X_Event", definitions: [] };
+    expect(addRos2InterfaceTypes("pkg/srv/X_Event", [request, root])).toEqual([root, request]);
+  });
+
+  it("returns definitions that later calls do not share", () => {
+    const typeNames = [
+      "action_msgs/msg/GoalStatusArray",
+      "example_msgs/action/Fibonacci_FeedbackMessage",
+    ];
+    const add = (typeName: string) =>
+      addRos2InterfaceTypes(typeName, parse(FIBONACCI_SCHEMA, { ros2: true }));
+    const expected = typeNames.map((typeName) => JSON.stringify(add(typeName)));
+    for (const typeName of typeNames) {
+      for (const definition of add(typeName)) {
+        definition.name = "changed";
+        definition.definitions.forEach((field) => (field.type = "changed"));
+      }
+    }
+    expect(typeNames.map((typeName) => JSON.stringify(add(typeName)))).toEqual(expected);
   });
 
   // rosbag2 records these types with the owning action's definition when it can tell which action
