@@ -44,11 +44,17 @@ message.header.stamp;
 ## MessageWriter
 
 Convert an object, array, or primitive value into binary data using ROS message serialization.
+This example uses a standard message definition from `@foxglove/rosmsg-msgs-common`.
 
-```Typescript
+```typescript
+import { ros1 } from "@foxglove/rosmsg-msgs-common";
 import { MessageWriter } from "@foxglove/rosmsg-serialization";
 
-// message definition comes from `parse()` in @foxglove/rosmsg
+const pointStampedMessageDefinition = [
+  ros1["geometry_msgs/PointStamped"],
+  ros1["std_msgs/Header"],
+  ros1["geometry_msgs/Point"],
+];
 const writer = new MessageWriter(pointStampedMessageDefinition);
 
 // serialize the passed in object to a Uint8Array as a geometry_msgs/PointStamped message
@@ -58,9 +64,7 @@ const uint8Array = writer.writeMessage({
     stamp: { sec: 0, nsec: 0 },
     frame_id: ""
   },
-  x: 1,
-  y: 0,
-  z: 0
+  point: { x: 1, y: 0, z: 0 },
 });
 ```
 
