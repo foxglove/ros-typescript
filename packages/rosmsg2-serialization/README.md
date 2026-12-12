@@ -27,11 +27,17 @@ message.header.stamp;
 ## MessageWriter
 
 Convert an object, array, or primitive value into binary data using ROS 2 CDR message serialization.
+This example uses a standard message definition from `@foxglove/rosmsg-msgs-common`.
 
-```Typescript
+```typescript
+import { ros2humble } from "@foxglove/rosmsg-msgs-common";
 import { MessageWriter } from "@foxglove/rosmsg2-serialization";
 
-// message definition comes from `parse()` in @foxglove/rosmsg
+const pointStampedMessageDefinition = [
+  ros2humble["geometry_msgs/PointStamped"],
+  ros2humble["std_msgs/Header"],
+  ros2humble["geometry_msgs/Point"],
+];
 const writer = new MessageWriter(pointStampedMessageDefinition);
 
 // serialize the passed in object to a Uint8Array as a geometry_msgs/PointStamped message
@@ -40,9 +46,7 @@ const uint8Array = writer.writeMessage({
     stamp: { sec: 0, nanosec: 0 },
     frame_id: ""
   },
-  x: 1,
-  y: 0,
-  z: 0
+  point: { x: 1, y: 0, z: 0 },
 });
 ```
 
