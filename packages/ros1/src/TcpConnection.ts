@@ -186,6 +186,7 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
 
     this._connected = true;
     this.retries = 0;
+    this._resetStream();
     this._transportInfo = await this._getTransportInfo();
 
     try {
@@ -198,6 +199,18 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       this._retryConnection();
     }
   };
+
+  // Each connection starts a new TCPROS stream with its own header. Discard what the previous
+  // connection left behind, including any partially received message. Statistics are cumulative
+  private _resetStream(): void {
+    this._readingHeader = true;
+    this._header = new Map<string, string>();
+    this._msgDefinition = [];
+    this._msgReader = undefined;
+    this._transformer.removeAllListeners();
+    this._transformer = new RosTcpMessageStream();
+    this._transformer.on("message", this._handleMessage);
+  }
 
   private _handleClose = (): void => {
     this._connected = false;
