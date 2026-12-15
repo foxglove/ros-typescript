@@ -16,8 +16,19 @@ export interface TcpConnectionEvents {
     messageReader: MessageReader,
   ) => void;
   message: (msg: unknown, msgData: Uint8Array) => void;
+  rawHeader: (header: Map<string, string>, messageDefinitionText: string) => void;
+  rawMessage: (msgData: Uint8Array) => void;
   error: (err: Error) => void;
 }
+
+export type TcpConnectionOpts = {
+  /**
+   * When true, the connection does not parse the message definition or deserialize messages.
+   * Instead of "header" and "message" events, "rawHeader" and "rawMessage" events are emitted
+   * with the TCPROS header and the serialized message bytes.
+   */
+  raw?: boolean;
+};
 
 // Implements a subscriber for the TCPROS transport. The actual TCP transport is
 // implemented in the passed in `socket` (TcpSocket). A transform stream is used
@@ -27,6 +38,7 @@ export interface TcpConnectionEvents {
 // implemented in `RosTcpMessageStream`.
 export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements Connection {
   retries = 0;
+  readonly raw: boolean;
 
   private _socket: TcpSocket;
   private _address: string;
@@ -55,8 +67,10 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     port: number,
     requestHeader: Map<string, string>,
     log?: LoggerService,
+    opts: TcpConnectionOpts = {},
   ) {
     super();
+    this.raw = opts.raw ?? false;
     this._socket = socket;
     this._address = address;
     this._port = port;
@@ -247,13 +261,21 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       this._readingHeader = false;
 
       this._header = TcpConnection.ParseHeader(msgData);
-      this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
-      this._msgReader = new MessageReader(this._msgDefinition);
-      this.emit("header", this._header, this._msgDefinition, this._msgReader);
+      if (this.raw) {
+        // Raw mode forwards serialized bytes, so the message definition is passed through as text
+        // without being parsed and no MessageReader is created
+        this.emit("rawHeader", this._header, this._header.get("message_definition") ?? "");
+      } else {
+        this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
+        this._msgReader = new MessageReader(this._msgDefinition);
+        this.emit("header", this._header, this._msgDefinition, this._msgReader);
+      }
     } else {
       this._stats.messagesReceived++;
 
-      if (this._msgReader != null) {
+      if (this.raw) {
+        this.emit("rawMessage", msgData);
+      } else if (this._msgReader != null) {
         try {
           const bytes = new Uint8Array(msgData.buffer, msgData.byteOffset, msgData.length);
           const msg = this._msgReader.readMessage(bytes);

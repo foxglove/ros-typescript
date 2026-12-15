@@ -39,6 +39,30 @@ const HEADER_DATA = hexToUint8Array(
   "1300000063616c6c657269643d2f747572746c6573696d0a0000006c61746368696e673d30270000006d643573756d3d33353338393165333534343931633531616162653332646636373366623434362b0000006d6573736167655f646566696e6974696f6e3d75696e743820720a75696e743820670a75696e743820620a1b000000746f7069633d2f747572746c65312f636f6c6f725f73656e736f7214000000747970653d747572746c6573696d2f436f6c6f72",
 );
 
+async function listen(server: net.Server): Promise<number> {
+  await new Promise<void>((resolve) => server.listen(undefined, undefined, undefined, resolve));
+  return (server.address() as AddressInfo).port;
+}
+
+async function closeServer(server: net.Server): Promise<void> {
+  await new Promise<void>((resolve, reject) =>
+    server.close((err) => {
+      if (err != undefined) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    }),
+  );
+}
+
+function withLengthPrefix(data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(4 + data.byteLength);
+  new DataView(out.buffer).setUint32(0, data.byteLength, true);
+  out.set(data, 4);
+  return out;
+}
+
 describe("TcpConnection", () => {
   it("ParseHeader", () => {
     const header = TcpConnection.ParseHeader(HEADER_DATA);
@@ -97,5 +121,75 @@ describe("TcpConnection", () => {
         }
       }),
     );
+  });
+
+  it("Forwards raw headers and message bytes without deserializing", async () => {
+    // A message definition that cannot be parsed and a payload that does not match it. Both
+    // would fail in the default mode, so this verifies raw mode skips parsing and decoding.
+    const messageDefinitionText = "this is ! not a valid definition";
+    const header = new Map<string, string>([
+      ["callerid", "/turtlesim"],
+      ["md5sum", "353891e354491c51aabe32df673fb446"],
+      ["message_definition", messageDefinitionText],
+      ["topic", "/turtle1/color_sensor"],
+      ["type", "turtlesim/Color"],
+    ]);
+    const payloads = [new Uint8Array([0x45]), new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05])];
+
+    const server = net.createServer((client) => {
+      client.on("data", () => {
+        client.write(withLengthPrefix(TcpConnection.SerializeHeader(header)));
+        for (const payload of payloads) {
+          client.write(withLengthPrefix(payload));
+        }
+      });
+    });
+    const port = await listen(server);
+
+    const socket = new TcpSocketNode("localhost", port, new net.Socket());
+    const connection = new TcpConnection(socket, "localhost", port, CLIENT_HEADER, undefined, {
+      raw: true,
+    });
+    expect(connection.raw).toBe(true);
+
+    const onHeader = jest.fn();
+    const onMessage = jest.fn();
+    const onError = jest.fn();
+    connection.on("header", onHeader);
+    connection.on("message", onMessage);
+    connection.on("error", onError);
+
+    const rawHeader = new Promise<[Map<string, string>, string]>((resolve) => {
+      connection.on("rawHeader", (hdr, def) => {
+        resolve([hdr, def]);
+      });
+    });
+    const rawMessages = new Promise<Uint8Array[]>((resolve) => {
+      const received: Uint8Array[] = [];
+      connection.on("rawMessage", (data) => {
+        received.push(data.slice());
+        if (received.length === payloads.length) {
+          resolve(received);
+        }
+      });
+    });
+
+    await socket.connect();
+
+    const [receivedHeader, receivedDefinition] = await rawHeader;
+    expect(receivedHeader).toEqual(header);
+    expect(receivedDefinition).toEqual(messageDefinitionText);
+    expect(await rawMessages).toEqual(payloads);
+
+    expect(connection.header()).toEqual(header);
+    expect(connection.messageDefinition()).toEqual([]);
+    expect(connection.messageReader()).toBeUndefined();
+    expect(connection.stats().messagesReceived).toEqual(2);
+    expect(onHeader).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+
+    connection.close();
+    await closeServer(server);
   });
 });
