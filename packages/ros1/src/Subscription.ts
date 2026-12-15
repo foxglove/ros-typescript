@@ -42,6 +42,7 @@ export interface SubscriptionEvents {
   message: (msg: unknown, data: Uint8Array, publisher: PublisherLink) => void;
   // Always emitted, whether or not messages are decoded
   rawHeader: (header: Map<string, string>, publisher: PublisherLink) => void;
+  // `data` is read-only: it is the same buffer that is deserialized after raw listeners return
   rawMessage: (data: Uint8Array, publisher: PublisherLink) => void;
   error: (err: Error) => void;
 }

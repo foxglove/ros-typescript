@@ -17,6 +17,7 @@ export interface TcpConnectionEvents {
   ) => void;
   message: (msg: unknown, msgData: Uint8Array) => void;
   rawHeader: (header: Map<string, string>) => void;
+  // `msgData` is read-only: it is the same buffer that is deserialized after raw listeners return
   rawMessage: (msgData: Uint8Array) => void;
   error: (err: Error) => void;
 }

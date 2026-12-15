@@ -65,7 +65,7 @@ void main();
 Subscriptions also emit `rawHeader` and `rawMessage` events, for forwarding or recording serialized messages:
 
 - `rawHeader(header, publisher)`: once per publisher connection, with the TCPROS header. The message definition is `header.get("message_definition")`, unparsed.
-- `rawMessage(data, publisher)`: the serialized bytes of each message. `data` can be a view into a larger buffer, so use `data.slice()` to keep a copy.
+- `rawMessage(data, publisher)`: the serialized bytes of each message. Treat `data` as read-only: raw listeners run before the message is deserialized from the same bytes, so changing them would change the decoded message. `data` can also be a view into a larger buffer, so use `data.slice()` to keep a copy.
 
 Pass `raw: true` to `subscribe()` to skip decoding: the message definition isn't parsed, messages aren't deserialized, and no `header` or `message` events are emitted.
 
