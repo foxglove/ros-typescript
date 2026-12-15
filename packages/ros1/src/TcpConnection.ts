@@ -150,7 +150,7 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     }
     this._decode = true;
     if (!this._readingHeader) {
-      this._emitErrors("cannot decode messages", () => this._initDecoding());
+      this._initDecoding();
     }
   }
 
@@ -212,6 +212,7 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
 
     this._connected = true;
     this.retries = 0;
+    this._resetStream();
     this._transportInfo = await this._getTransportInfo();
 
     try {
@@ -224,6 +225,18 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       this._retryConnection();
     }
   };
+
+  // Each connection starts a new TCPROS stream with its own header. Discard what the previous
+  // connection left behind, including any partially received message. Statistics are cumulative
+  private _resetStream(): void {
+    this._readingHeader = true;
+    this._header = new Map<string, string>();
+    this._msgDefinition = [];
+    this._msgReader = undefined;
+    this._transformer.removeAllListeners();
+    this._transformer = new RosTcpMessageStream();
+    this._transformer.on("message", this._handleMessage);
+  }
 
   private _handleClose = (): void => {
     this._connected = false;
@@ -277,7 +290,9 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
 
       if (this._decode) {
         const msgReader = this._initDecoding();
-        this.emit("header", this._header, this._msgDefinition, msgReader);
+        if (msgReader != undefined) {
+          this.emit("header", this._header, this._msgDefinition, msgReader);
+        }
       }
     } else {
       this._stats.messagesReceived++;
@@ -297,10 +312,21 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     }
   };
 
-  private _initDecoding(): MessageReader {
-    this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
-    this._msgReader = new MessageReader(this._msgDefinition);
-    return this._msgReader;
+  // Parses the message definition and creates a MessageReader. A definition that can't be parsed
+  // is reported as an "error" without closing the connection: the stream itself is intact, and the
+  // publisher would send the same definition again after a reconnect. Messages are then counted
+  // but not decoded
+  private _initDecoding(): MessageReader | undefined {
+    try {
+      this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
+      this._msgReader = new MessageReader(this._msgDefinition);
+      return this._msgReader;
+    } catch (unk) {
+      const err = unk instanceof Error ? unk : new Error(String(unk));
+      this._log?.warn?.(`${this.toString()} cannot decode messages: ${err}`);
+      this.emit("error", err);
+      return undefined;
+    }
   }
 
   // Reports an exception from `fn` as an "error" event. Letting it reach _handleData() would close

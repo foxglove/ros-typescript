@@ -167,6 +167,128 @@ describe("TcpConnection", () => {
     );
   });
 
+  it("Starts a new stream with a new header after reconnecting", async () => {
+    // Retry without the random backoff jitter
+    const random = jest.spyOn(Math, "random").mockReturnValue(0);
+    const lengthPrefixed = (data: Uint8Array): Uint8Array => {
+      const out = new Uint8Array(4 + data.byteLength);
+      new DataView(out.buffer).setUint32(0, data.byteLength, true);
+      out.set(data, 4);
+      return out;
+    };
+    // The publisher's second connection sends a different definition, to check that the message
+    // reader is rebuilt
+    const secondHeader = new Map(HEADER).set(
+      "message_definition",
+      "uint8 r\nuint8 g\nuint8 b\nuint8 a\n",
+    );
+
+    let serverConnections = 0;
+    const server = net.createServer((client) => {
+      const connectionNumber = ++serverConnections;
+      client.on("data", () => {
+        if (connectionNumber === 1) {
+          client.write(lengthPrefixed(HEADER_DATA));
+          client.write(lengthPrefixed(new Uint8Array([1, 2, 3])));
+          // The start of a message that never completes, then a dropped connection
+          client.write(new Uint8Array([3, 0, 0, 0, 9]), () => client.destroy());
+        } else {
+          client.write(lengthPrefixed(TcpConnection.SerializeHeader(secondHeader)));
+          client.write(lengthPrefixed(new Uint8Array([4, 5, 6, 7])));
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(undefined, undefined, undefined, resolve));
+    const port = (server.address() as AddressInfo).port;
+
+    const socket = new TcpSocketNode("localhost", port, new net.Socket());
+    const connection = new TcpConnection(socket, "localhost", port, CLIENT_HEADER);
+    const headers: Map<string, string>[] = [];
+    const messages: unknown[] = [];
+    const errors: string[] = [];
+    connection.on("header", (header) => headers.push(header));
+    connection.on("message", (msg) => messages.push(msg));
+    connection.on("error", (err) => errors.push(err.message));
+
+    await connection.connect();
+    for (let i = 0; i < 200 && messages.length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    expect(serverConnections).toEqual(2);
+    expect(headers).toEqual([HEADER, secondHeader]);
+    expect(messages).toEqual([
+      { r: 1, g: 2, b: 3 },
+      { r: 4, g: 5, b: 6, a: 7 },
+    ]);
+    expect(errors).toEqual(["Connection closed unexpectedly"]);
+    expect(connection.header()).toEqual(secondHeader);
+    // Statistics are cumulative across connections
+    expect(connection.stats().messagesReceived).toEqual(2);
+
+    random.mockRestore();
+    connection.close();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  it("Reports an unparsable message definition without closing the connection", async () => {
+    const header = new Map(HEADER);
+    header.set("message_definition", "this is ! not a valid definition");
+
+    let serverConnections = 0;
+    const server = net.createServer((client) => {
+      serverConnections++;
+      client.on("data", () => {
+        const serializedHeader = TcpConnection.SerializeHeader(header);
+        const lengthPrefix = new Uint8Array(4);
+        new DataView(lengthPrefix.buffer).setUint32(0, serializedHeader.byteLength, true);
+        client.write(lengthPrefix);
+        client.write(serializedHeader);
+        client.write(new Uint8Array([0x03, 0x00, 0x00, 0x00, 0x45, 0x56, 0xff]));
+        client.write(new Uint8Array([0x03, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03]));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(undefined, undefined, undefined, resolve));
+    const port = (server.address() as AddressInfo).port;
+
+    const socket = new TcpSocketNode("localhost", port, new net.Socket());
+    const connection = new TcpConnection(socket, "localhost", port, CLIENT_HEADER);
+    const errors: Error[] = [];
+    const onHeader = jest.fn();
+    const onMessage = jest.fn();
+    connection.on("error", (err) => errors.push(err));
+    connection.on("header", onHeader);
+    connection.on("message", onMessage);
+
+    await socket.connect();
+
+    // Both messages arrive on the original connection, even though they can't be decoded
+    for (let i = 0; i < 100 && connection.stats().messagesReceived < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(connection.stats().messagesReceived).toEqual(2);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.message).toContain("invalid syntax");
+    expect(onHeader).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(connection.messageReader()).toBeUndefined();
+    expect(connection.header()).toEqual(header);
+    expect(connection.connected()).toBe(true);
+    expect(connection.retries).toEqual(0);
+    expect(serverConnections).toEqual(1);
+
+    connection.close();
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => {
+        if (err != undefined) {
+          reject(err);
+        } else {
+          resolve();
+        }
+      }),
+    );
+  });
+
   it("Forwards raw headers and messages without decoding", async () => {
     const { connection, events, send, close } = await connectToPublisher(INVALID_HEADER, {
       decode: false,
@@ -248,5 +370,44 @@ describe("TcpConnection", () => {
     expect(events.messages).toEqual([]);
     expect(connection.connected()).toBe(true);
     await close();
+  });
+
+  it("Emits a new rawHeader and no stale bytes after reconnecting", async () => {
+    // Retry without the random backoff jitter
+    const random = jest.spyOn(Math, "random").mockReturnValue(0);
+    let serverConnections = 0;
+    const server = net.createServer((client) => {
+      const connectionNumber = ++serverConnections;
+      client.on("data", () => {
+        client.write(withLengthPrefix(HEADER_DATA));
+        client.write(withLengthPrefix(new Uint8Array([connectionNumber])));
+        if (connectionNumber === 1) {
+          // The start of a message that never completes, then a dropped connection
+          client.write(new Uint8Array([3, 0, 0, 0, 9]), () => client.destroy());
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(undefined, undefined, undefined, resolve));
+    const port = (server.address() as AddressInfo).port;
+
+    const socket = new TcpSocketNode("localhost", port, new net.Socket());
+    const connection = new TcpConnection(socket, "localhost", port, CLIENT_HEADER, undefined, {
+      decode: false,
+    });
+    const rawHeaders: Map<string, string>[] = [];
+    const rawMessages: number[][] = [];
+    connection.on("rawHeader", (header) => rawHeaders.push(header));
+    connection.on("rawMessage", (data) => rawMessages.push(Array.from(data)));
+
+    await connection.connect();
+    await waitFor(() => rawMessages.length >= 2);
+
+    expect(serverConnections).toEqual(2);
+    expect(rawHeaders).toEqual([HEADER, HEADER]);
+    expect(rawMessages).toEqual([[1], [2]]);
+
+    random.mockRestore();
+    connection.close();
+    await new Promise((resolve) => server.close(resolve));
   });
 });
