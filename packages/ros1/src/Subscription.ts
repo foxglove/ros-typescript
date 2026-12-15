@@ -30,22 +30,27 @@ type SubscriptionOpts = {
   md5sum: string;
   dataType: string;
   tcpNoDelay: boolean;
-  raw?: boolean;
+  decode?: boolean;
 };
 
 export interface SubscriptionEvents {
+  /** Emitted once per publisher connection while the subscription is decoding messages. */
   header: (
     header: Map<string, string>,
     msgDef: MessageDefinition[],
     msgReader: MessageReader,
   ) => void;
+  /** Emitted for each message while the subscription is decoding messages. */
   message: (msg: unknown, data: Uint8Array, publisher: PublisherLink) => void;
   /**
-   * Emitted instead of "header" when the subscription is in raw mode, once per publisher
-   * connection. The unparsed message definition is `header.get("message_definition")`.
+   * Emitted once per publisher connection, whether or not the subscription is decoding messages.
+   * The unparsed message definition is `header.get("message_definition")`.
    */
   rawHeader: (header: Map<string, string>, publisher: PublisherLink) => void;
-  /** Emitted instead of "message" when the subscription is in raw mode. */
+  /**
+   * Emitted for each message with its serialized bytes, whether or not the subscription is
+   * decoding messages.
+   */
   rawMessage: (data: Uint8Array, publisher: PublisherLink) => void;
   error: (err: Error) => void;
 }
@@ -55,20 +60,38 @@ export class Subscription extends EventEmitter<SubscriptionEvents> {
   readonly md5sum: string;
   readonly dataType: string;
   readonly tcpNoDelay: boolean;
-  /**
-   * When true, messages are not deserialized. "rawHeader" and "rawMessage" events are emitted
-   * instead of "header" and "message".
-   */
-  readonly raw: boolean;
+  private _decode: boolean;
   private _publishers = new Map<number, PublisherLink>();
 
-  constructor({ name, md5sum, dataType, tcpNoDelay, raw = false }: SubscriptionOpts) {
+  constructor({ name, md5sum, dataType, tcpNoDelay, decode = true }: SubscriptionOpts) {
     super();
     this.name = name;
     this.md5sum = md5sum;
     this.dataType = dataType;
     this.tcpNoDelay = tcpNoDelay;
-    this.raw = raw;
+    this._decode = decode;
+  }
+
+  /**
+   * Whether messages are deserialized and emitted as "header" and "message" events. This is
+   * false only while every subscribe() call for this topic has used `raw: true`.
+   */
+  decoding(): boolean {
+    return this._decode;
+  }
+
+  /**
+   * Starts deserializing messages on all current and future publisher connections. Decoding
+   * stays on once enabled.
+   */
+  enableDecoding(): void {
+    if (this._decode) {
+      return;
+    }
+    this._decode = true;
+    for (const pub of this._publishers.values()) {
+      pub.connection.enableDecoding();
+    }
   }
 
   close(): void {
@@ -90,6 +113,9 @@ export class Subscription extends EventEmitter<SubscriptionEvents> {
   ): void {
     const publisher = new PublisherLink(connectionId, this, rosFollowerClient, connection);
     this._publishers.set(connectionId, publisher);
+    if (this._decode) {
+      connection.enableDecoding();
+    }
 
     connection.on("header", (header, def, reader) => this.emit("header", header, def, reader));
     connection.on("message", (msg, data) => this.emit("message", msg, data, publisher));

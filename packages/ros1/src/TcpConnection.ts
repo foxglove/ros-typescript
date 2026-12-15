@@ -23,13 +23,16 @@ export interface TcpConnectionEvents {
 
 export type TcpConnectionOpts = {
   /**
-   * When true, the connection does not parse the message definition or deserialize messages.
-   * Instead of "header" and "message" events, "rawHeader" and "rawMessage" events are emitted
-   * with the TCPROS header and the serialized message bytes. An exception thrown by a
-   * "rawHeader" or "rawMessage" listener is emitted as an "error" event and does not close the
-   * connection.
+   * Whether to parse the message definition and deserialize messages, emitting "header" and
+   * "message" events. Defaults to true. When false, no MessageReader is created and
+   * MessageReader.readMessage() is never called. Decoding can be turned on later with
+   * enableDecoding().
+   *
+   * "rawHeader" and "rawMessage" events, with the TCPROS header and the serialized message
+   * bytes, are emitted either way. An exception thrown by a "rawHeader" or "rawMessage" listener
+   * is emitted as an "error" event and does not close the connection.
    */
-  raw?: boolean;
+  decode?: boolean;
 };
 
 // Implements a subscriber for the TCPROS transport. The actual TCP transport is
@@ -40,7 +43,6 @@ export type TcpConnectionOpts = {
 // implemented in `RosTcpMessageStream`.
 export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements Connection {
   retries = 0;
-  readonly raw: boolean;
 
   private _socket: TcpSocket;
   private _address: string;
@@ -61,6 +63,7 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
   private _transformer = new RosTcpMessageStream();
   private _msgDefinition: MessageDefinition[] = [];
   private _msgReader: MessageReader | undefined;
+  private _decode: boolean;
   private _log?: LoggerService;
 
   constructor(
@@ -72,7 +75,7 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     opts: TcpConnectionOpts = {},
   ) {
     super();
-    this.raw = opts.raw ?? false;
+    this._decode = opts.decode ?? true;
     this._socket = socket;
     this._address = address;
     this._port = port;
@@ -142,6 +145,22 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
 
   messageReader(): MessageReader | undefined {
     return this._msgReader;
+  }
+
+  decoding(): boolean {
+    return this._decode;
+  }
+
+  // Starts deserializing messages. If the header has already been received, messages that arrive
+  // from now on are decoded, but no "header" event is emitted for it
+  enableDecoding(): void {
+    if (this._decode) {
+      return;
+    }
+    this._decode = true;
+    if (!this._readingHeader) {
+      this._initDecoding();
+    }
   }
 
   close(): void {
@@ -263,21 +282,21 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       this._readingHeader = false;
 
       this._header = TcpConnection.ParseHeader(msgData);
-      if (this.raw) {
-        // Raw mode forwards serialized bytes, so the message definition is left unparsed in the
-        // header and no MessageReader is created
-        this._emitRaw(() => this.emit("rawHeader", this._header));
-      } else {
-        this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
-        this._msgReader = new MessageReader(this._msgDefinition);
-        this.emit("header", this._header, this._msgDefinition, this._msgReader);
+      this._emitRaw(() => this.emit("rawHeader", this._header));
+
+      if (this._decode) {
+        const msgReader = this._initDecoding();
+        if (msgReader != undefined) {
+          this.emit("header", this._header, this._msgDefinition, msgReader);
+        }
       }
     } else {
       this._stats.messagesReceived++;
 
-      if (this.raw) {
-        this._emitRaw(() => this.emit("rawMessage", msgData));
-      } else if (this._msgReader != null) {
+      this._emitRaw(() => this.emit("rawMessage", msgData));
+
+      // _msgReader is only set once decoding is enabled
+      if (this._msgReader != undefined) {
         try {
           const bytes = new Uint8Array(msgData.buffer, msgData.byteOffset, msgData.length);
           const msg = this._msgReader.readMessage(bytes);
@@ -289,6 +308,23 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       }
     }
   };
+
+  // Parses the message definition from the received header and creates a MessageReader. A failure
+  // is reported as an "error" event without closing the connection, so serialized messages keep
+  // flowing to "rawMessage" listeners. Reconnecting would not help, since the publisher would
+  // send the same definition again
+  private _initDecoding(): MessageReader | undefined {
+    try {
+      this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
+      this._msgReader = new MessageReader(this._msgDefinition);
+      return this._msgReader;
+    } catch (unk) {
+      const err = unk instanceof Error ? unk : new Error(String(unk));
+      this._log?.warn?.(`${this.toString()} cannot decode messages: ${err}`);
+      this.emit("error", err);
+      return undefined;
+    }
+  }
 
   // Runs a raw event emit, reporting listener exceptions as "error" events. Otherwise an exception
   // would propagate to _handleData() and close the connection, as if the stream were corrupt

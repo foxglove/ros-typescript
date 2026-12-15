@@ -40,12 +40,21 @@ describe("RosNode", () => {
 
     await nodeA.start();
 
+    const subscription = nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool" });
     const received = new Promise<[unknown, Uint8Array, PublisherLink]>((r) => {
-      nodeA
-        .subscribe({ topic: "/a", dataType: "std_msgs/Bool" })
-        .on("message", (msg, data, pub) => {
-          r([msg, data, pub]);
-        });
+      subscription.on("message", (msg, data, pub) => {
+        r([msg, data, pub]);
+      });
+    });
+
+    // A raw subscriber shares the decoded subscription without turning decoding off
+    const rawSubscription = nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool", raw: true });
+    expect(rawSubscription).toBe(subscription);
+    expect(subscription.decoding()).toBe(true);
+    const receivedRaw = new Promise<Uint8Array>((r) => {
+      rawSubscription.on("rawMessage", (data) => {
+        r(data);
+      });
     });
 
     await nodeB.start();
@@ -60,6 +69,7 @@ describe("RosNode", () => {
     const [msg, data, pub] = await received;
     expect((msg as { data: boolean }).data).toEqual(true);
     expect(data).toHaveLength(1);
+    expect(Array.from(await receivedRaw)).toEqual([1]);
     expect(pub.connection.connected()).toEqual(true);
     expect(pub.connection.getTransportInfo().startsWith("TCPROS connection on port ")).toBe(true);
     expect(pub.connection.stats().bytesReceived).toEqual(143);
@@ -94,7 +104,7 @@ describe("RosNode", () => {
     expect(errB).toBeUndefined();
   });
 
-  it("Subscribes in raw mode without deserializing messages", async () => {
+  it("Subscribes in raw mode and enables decoding for a later decoded subscriber", async () => {
     const rosMaster = new RosMaster(new HttpServerNodejs());
     await rosMaster.start("localhost");
     const rosMasterUri = rosMaster.url()!;
@@ -118,13 +128,11 @@ describe("RosNode", () => {
     await nodeA.start();
 
     const subscription = nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool", raw: true });
-    expect(subscription.raw).toBe(true);
+    expect(subscription.decoding()).toBe(false);
     expect(nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool", raw: true })).toBe(
       subscription,
     );
-    expect(() => nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool" })).toThrow(
-      "Cannot subscribe to /a with raw=false, an existing subscription has raw=true",
-    );
+    expect(subscription.decoding()).toBe(false);
 
     const onHeader = jest.fn();
     const onMessage = jest.fn();
@@ -135,11 +143,17 @@ describe("RosNode", () => {
         r([header, pub]);
       });
     });
-    const rawMessage = new Promise<[Uint8Array, PublisherLink]>((r) => {
-      subscription.on("rawMessage", (data, pub) => {
-        r([data, pub]);
-      });
+    let onRawMessage: ((data: Uint8Array, pub: PublisherLink) => void) | undefined;
+    subscription.on("rawMessage", (data, pub) => {
+      onRawMessage?.(data, pub);
     });
+    const nextRawMessage = async () =>
+      await new Promise<[Uint8Array, PublisherLink]>((r) => {
+        onRawMessage = (data, pub) => {
+          r([data.slice(), pub]);
+        };
+      });
+    const rawMessage = nextRawMessage();
 
     await nodeB.start();
     await nodeB.advertise({
@@ -163,6 +177,26 @@ describe("RosNode", () => {
 
     expect(onHeader).not.toHaveBeenCalled();
     expect(onMessage).not.toHaveBeenCalled();
+
+    // A decoded subscriber joins the raw subscription, which starts decoding on the existing
+    // connection. Raw events keep being emitted
+    expect(nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool" })).toBe(subscription);
+    expect(subscription.decoding()).toBe(true);
+    expect(pub.connection.messageReader()).toBeDefined();
+
+    const decoded = new Promise<unknown>((r) => {
+      subscription.on("message", (msg) => {
+        r(msg);
+      });
+    });
+    const secondRawMessage = nextRawMessage();
+    await nodeB.publish("/a", { data: false });
+
+    expect(await decoded).toEqual({ data: false });
+    const [secondData] = await secondRawMessage;
+    expect(Array.from(secondData)).toEqual([0]);
+    // The header arrived before decoding was enabled, so no "header" event is emitted for it
+    expect(onHeader).not.toHaveBeenCalled();
 
     nodeB.shutdown();
     nodeA.shutdown();

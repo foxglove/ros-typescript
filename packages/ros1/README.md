@@ -62,10 +62,12 @@ void main();
 
 ### Raw subscriptions
 
-Pass `raw: true` to `subscribe()` to receive serialized message bytes without deserializing them, for example to forward messages to another process or record them. Raw subscriptions never call `MessageReader.readMessage()`, do not parse the message definition, and do not create a `MessageReader`. Instead of `header` and `message` events, they emit:
+Every subscription emits the serialized form of what it receives, which is useful for forwarding messages to another process or recording them:
 
 - `rawHeader`: `(header, publisher)` once per publisher connection, with the TCPROS connection header as a `Map`. The unparsed message definition is `header.get("message_definition")`, which is `undefined` if the publisher didn't send one.
 - `rawMessage`: `(data, publisher)` for each message, with the serialized message bytes. The bytes can be a view into a larger buffer, so use `data.slice()` if you need a standalone copy.
+
+Pass `raw: true` to `subscribe()` if you only need these events. The subscription then does not parse the message definition, create a `MessageReader`, or call `MessageReader.readMessage()`, and it emits no `header` or `message` events.
 
 ```ts
 const sub = rosNode.subscribe({
@@ -76,7 +78,9 @@ const sub = rosNode.subscribe({
 
 sub.on("rawHeader", (header, pub) => {
   const messageDefinition = header.get("message_definition");
-  console.log(`${header.get("type")} from ${pub.connection.getTransportInfo()}`);
+  console.log(
+    `${header.get("type")} from ${pub.connection.getTransportInfo()}: ${messageDefinition}`,
+  );
 });
 
 sub.on("rawMessage", (data, pub) => {
@@ -84,9 +88,12 @@ sub.on("rawMessage", (data, pub) => {
 });
 ```
 
-If a `rawHeader` or `rawMessage` listener throws, the subscription emits the exception as an `error` event and keeps the connection open.
+A node has one subscription per topic, shared by every `subscribe()` call for that topic, so raw and decoded subscribers can share a topic:
 
-A topic has a single subscription per node, so subscribing to a topic again with a different `raw` value throws.
+- A raw subscriber that joins a decoded subscription gets `rawHeader` and `rawMessage` events. Decoding continues.
+- A decoded subscriber that joins a raw subscription turns decoding on, and stays on until the topic is unsubscribed. `message` events start with the next message. A `header` event is not emitted for publisher connections whose header already arrived. Read `publisher.connection.messageDefinition()` instead.
+
+If a `rawHeader` or `rawMessage` listener throws, the subscription emits the exception as an `error` event and keeps the connection open. If the message definition can't be parsed, the subscription emits an `error` event and keeps emitting `rawMessage` events, but no `message` events.
 
 ### Test
 
