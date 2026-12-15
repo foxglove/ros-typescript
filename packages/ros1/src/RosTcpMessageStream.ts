@@ -24,7 +24,7 @@ export class RosTcpMessageStream extends EventEmitter<RosTcpMessageStreamEvents>
       if (chunk.length - idx < this._bytesNeeded) {
         // If we didn't receive enough bytes to complete the current message or
         // message length field, store this chunk and continue on
-        this._chunks.push(new Uint8Array(chunk.buffer, chunk.byteOffset + idx));
+        this._chunks.push(new Uint8Array(chunk.buffer, chunk.byteOffset + idx, chunk.length - idx));
         this._bytesNeeded -= chunk.length - idx;
         return;
       }

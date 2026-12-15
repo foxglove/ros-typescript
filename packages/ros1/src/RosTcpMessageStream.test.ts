@@ -68,6 +68,29 @@ describe("RosTcpMessageStream", () => {
     expect(curMsg).toEqual(new Uint8Array([]));
   });
 
+  it("ignores bytes past the end of a chunk view", () => {
+    // Chunks can be views into a larger buffer, such as Node.js Buffers allocated from a shared
+    // pool. Bytes outside of each view must not leak into decoded messages.
+    const stream = new RosTcpMessageStream();
+
+    const messages: Uint8Array[] = [];
+    stream.on("message", (msg) => messages.push(msg.slice()));
+
+    const view = (bytes: number[], trailing: number[]): Uint8Array => {
+      const backing = new Uint8Array([...bytes, ...trailing]);
+      return new Uint8Array(backing.buffer, 0, bytes.length);
+    };
+
+    // A message split across chunks, followed by a length prefix split across chunks
+    stream.addData(view([3, 0, 0, 0, 45], [0xff, 0xff, 0xff]));
+    stream.addData(view([46], [0xee]));
+    stream.addData(view([47, 2, 0], [0xdd, 0xdd]));
+    stream.addData(view([0, 0, 48], [0xcc]));
+    stream.addData(view([49], [0xbb, 0xbb]));
+
+    expect(messages).toEqual([new Uint8Array([45, 46, 47]), new Uint8Array([48, 49])]);
+  });
+
   it("fails on invalid stream data", () => {
     // 1000000001 === 0x3B9ACA01
     expect(() => {
