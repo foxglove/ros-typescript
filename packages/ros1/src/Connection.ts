@@ -39,6 +39,8 @@ export interface Connection {
 
   enableDecoding(): void;
 
+  enableRaw(): void;
+
   close(): void;
 
   getTransportInfo(): string;

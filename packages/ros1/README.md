@@ -62,12 +62,12 @@ void main();
 
 ### Raw subscriptions
 
-Subscriptions also emit `rawHeader` and `rawMessage` events, for forwarding or recording serialized messages:
+Pass `raw: true` to `subscribe()` to forward or record serialized messages. The subscription then emits:
 
 - `rawHeader(header, publisher)`: once per publisher connection, with the TCPROS header. The message definition is `header.get("message_definition")`, unparsed.
 - `rawMessage(data, publisher)`: the serialized bytes of each message. Treat `data` as read-only: raw listeners run before the message is deserialized from the same bytes, so changing them would change the decoded message. `data` can also be a view into a larger buffer, so use `data.slice()` to keep a copy.
 
-Pass `raw: true` to `subscribe()` to skip decoding: the message definition isn't parsed, messages aren't deserialized, and no `header` or `message` events are emitted.
+A raw subscription doesn't parse the message definition or deserialize messages, and emits no `header` or `message` events.
 
 ```ts
 const sub = rosNode.subscribe({ topic: "/chatter", dataType: "std_msgs/String", raw: true });
@@ -76,7 +76,9 @@ sub.on("rawMessage", (data, publisher) => {
 });
 ```
 
-A topic has one subscription per node. If a decoded subscriber joins a raw subscription, decoding starts with the next message, without a `header` event for connections that are already open. An exception thrown by a `rawHeader` or `rawMessage` listener is emitted as an `error` event and doesn't close the connection.
+A topic has one subscription per node, shared by raw and decoded subscribers. Raw events are emitted once any `subscribe()` call for the topic passes `raw: true`, and messages are decoded once any call doesn't. Neither switches back off. A subscriber that joins after a connection's header arrived gets events from the next message, without a `header` or `rawHeader` event for that connection: read `publisher.connection.header()` instead.
+
+An exception thrown by a `rawHeader`, `rawMessage` or `message` listener is emitted as an `error` event and doesn't close the connection.
 
 ### Test
 

@@ -23,11 +23,10 @@ export interface TcpConnectionEvents {
 }
 
 export type TcpConnectionOpts = {
-  /**
-   * Whether to deserialize messages and emit "header" and "message" events (default true).
-   * "rawHeader" and "rawMessage" events are always emitted.
-   */
+  /** Whether to deserialize messages and emit "header" and "message" events (default true). */
   decode?: boolean;
+  /** Whether to emit "rawHeader" and "rawMessage" events (default false). */
+  raw?: boolean;
 };
 
 // Implements a subscriber for the TCPROS transport. The actual TCP transport is
@@ -59,6 +58,7 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
   private _msgDefinition: MessageDefinition[] = [];
   private _msgReader: MessageReader | undefined;
   private _decode: boolean;
+  private _raw: boolean;
   private _log?: LoggerService;
 
   constructor(
@@ -71,6 +71,7 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
   ) {
     super();
     this._decode = opts.decode ?? true;
+    this._raw = opts.raw ?? false;
     this._socket = socket;
     this._address = address;
     this._port = port;
@@ -152,6 +153,12 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     if (!this._readingHeader) {
       this._initDecoding();
     }
+  }
+
+  // Emits raw events for messages received from now on. If the header already arrived, no
+  // "rawHeader" event is emitted for it
+  enableRaw(): void {
+    this._raw = true;
   }
 
   close(): void {
@@ -286,7 +293,9 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       this._readingHeader = false;
 
       this._header = TcpConnection.ParseHeader(msgData);
-      this._emitErrors("rawHeader listener threw", () => this.emit("rawHeader", this._header));
+      if (this._raw) {
+        this._emitErrors(() => this.emit("rawHeader", this._header));
+      }
 
       if (this._decode) {
         const msgReader = this._initDecoding();
@@ -297,17 +306,13 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     } else {
       this._stats.messagesReceived++;
 
-      this._emitErrors("rawMessage listener threw", () => this.emit("rawMessage", msgData));
+      if (this._raw) {
+        this._emitErrors(() => this.emit("rawMessage", msgData));
+      }
 
-      if (this._msgReader != undefined) {
-        try {
-          const bytes = new Uint8Array(msgData.buffer, msgData.byteOffset, msgData.length);
-          const msg = this._msgReader.readMessage(bytes);
-          this.emit("message", msg, msgData);
-        } catch (unk) {
-          const err = unk instanceof Error ? unk : new Error(unk as string);
-          this.emit("error", err);
-        }
+      const msgReader = this._msgReader;
+      if (msgReader != undefined) {
+        this._emitErrors(() => this.emit("message", msgReader.readMessage(msgData), msgData));
       }
     }
   };
@@ -330,14 +335,12 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
   }
 
   // Reports an exception from `fn` as an "error" event. Letting it reach _handleData() would close
-  // the connection as if the stream were corrupt
-  private _emitErrors(context: string, fn: () => void): void {
+  // the connection as if the stream were corrupt. Not logged, since this can happen per message
+  private _emitErrors(fn: () => void): void {
     try {
       fn();
     } catch (unk) {
-      const err = unk instanceof Error ? unk : new Error(String(unk));
-      this._log?.warn?.(`${this.toString()} ${context}: ${err}`);
-      this.emit("error", err);
+      this.emit("error", unk instanceof Error ? unk : new Error(String(unk)));
     }
   }
 

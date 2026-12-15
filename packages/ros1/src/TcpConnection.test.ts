@@ -86,7 +86,7 @@ async function connectToPublisher(
   addListeners?.(connection);
 
   await socket.connect();
-  await waitFor(() => events.rawHeaders.length > 0);
+  await waitFor(() => connection.header().size > 0);
 
   return {
     connection,
@@ -292,6 +292,7 @@ describe("TcpConnection", () => {
   it("Forwards raw headers and messages without decoding", async () => {
     const { connection, events, send, close } = await connectToPublisher(INVALID_HEADER, {
       decode: false,
+      raw: true,
     });
     await send([0x45]);
     await send([1, 2, 3, 4, 5]);
@@ -304,7 +305,7 @@ describe("TcpConnection", () => {
   });
 
   it("Emits raw events alongside decoded messages", async () => {
-    const { events, send, close } = await connectToPublisher(HEADER, {});
+    const { events, send, close } = await connectToPublisher(HEADER, { raw: true });
     await send([1, 2, 3]);
 
     expect(events.rawMessages).toEqual([[1, 2, 3]]);
@@ -312,10 +313,37 @@ describe("TcpConnection", () => {
     await close();
   });
 
+  it("Reports messages that can't be decoded without closing the connection", async () => {
+    const { connection, events, send, close } = await connectToPublisher(HEADER, {});
+    await send([1]); // Too short for the three uint8 fields
+    await send([1, 2, 3]);
+
+    expect(events.errors).toHaveLength(1);
+    expect(events.messages).toEqual([{ r: 1, g: 2, b: 3 }]);
+    expect(connection.connected()).toBe(true);
+    await close();
+  });
+
+  it("Emits raw events only once enabled", async () => {
+    const { connection, events, send, close } = await connectToPublisher(HEADER, {});
+    await send([1, 2, 3]);
+    connection.enableRaw();
+    await send([4, 5, 6]);
+
+    // The header arrived before raw events were enabled, so no "rawHeader" event is emitted
+    expect(events.rawHeaders).toEqual([]);
+    expect(events.rawMessages).toEqual([[4, 5, 6]]);
+    expect(events.messages).toEqual([
+      { r: 1, g: 2, b: 3 },
+      { r: 4, g: 5, b: 6 },
+    ]);
+    await close();
+  });
+
   it("Reports raw listener exceptions as errors without closing the connection", async () => {
     const { connection, events, send, close } = await connectToPublisher(
       HEADER,
-      { decode: false },
+      { decode: false, raw: true },
       (conn) => {
         conn.on("rawHeader", () => {
           throw new Error("header listener failed");
@@ -341,6 +369,7 @@ describe("TcpConnection", () => {
   it("Decodes messages received after decoding is enabled", async () => {
     const { connection, events, send, close } = await connectToPublisher(HEADER, {
       decode: false,
+      raw: true,
     });
     await send([1, 2, 3]);
     connection.enableDecoding();
@@ -358,6 +387,7 @@ describe("TcpConnection", () => {
   it("Reports an unparsable definition when decoding is enabled late", async () => {
     const { connection, events, send, close } = await connectToPublisher(INVALID_HEADER, {
       decode: false,
+      raw: true,
     });
     await send([1]);
     expect(() => {
@@ -393,6 +423,7 @@ describe("TcpConnection", () => {
     const socket = new TcpSocketNode("localhost", port, new net.Socket());
     const connection = new TcpConnection(socket, "localhost", port, CLIENT_HEADER, undefined, {
       decode: false,
+      raw: true,
     });
     const rawHeaders: Map<string, string>[] = [];
     const rawMessages: number[][] = [];

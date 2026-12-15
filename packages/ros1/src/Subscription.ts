@@ -31,6 +31,7 @@ type SubscriptionOpts = {
   dataType: string;
   tcpNoDelay: boolean;
   decode?: boolean;
+  raw?: boolean;
 };
 
 export interface SubscriptionEvents {
@@ -40,7 +41,7 @@ export interface SubscriptionEvents {
     msgReader: MessageReader,
   ) => void;
   message: (msg: unknown, data: Uint8Array, publisher: PublisherLink) => void;
-  // Always emitted, whether or not messages are decoded
+  // Emitted once a subscribe() call for the topic has passed `raw: true`
   rawHeader: (header: Map<string, string>, publisher: PublisherLink) => void;
   // `data` is read-only: it is the same buffer that is deserialized after raw listeners return
   rawMessage: (data: Uint8Array, publisher: PublisherLink) => void;
@@ -53,15 +54,24 @@ export class Subscription extends EventEmitter<SubscriptionEvents> {
   readonly dataType: string;
   readonly tcpNoDelay: boolean;
   private _decode: boolean;
+  private _raw: boolean;
   private _publishers = new Map<number, PublisherLink>();
 
-  constructor({ name, md5sum, dataType, tcpNoDelay, decode = true }: SubscriptionOpts) {
+  constructor({
+    name,
+    md5sum,
+    dataType,
+    tcpNoDelay,
+    decode = true,
+    raw = false,
+  }: SubscriptionOpts) {
     super();
     this.name = name;
     this.md5sum = md5sum;
     this.dataType = dataType;
     this.tcpNoDelay = tcpNoDelay;
     this._decode = decode;
+    this._raw = raw;
   }
 
   /** Whether messages are decoded and emitted as "header" and "message" events. */
@@ -76,6 +86,18 @@ export class Subscription extends EventEmitter<SubscriptionEvents> {
     this._decode = true;
     for (const pub of this._publishers.values()) {
       pub.connection.enableDecoding();
+    }
+  }
+
+  /** Whether "rawHeader" and "rawMessage" events are emitted. */
+  rawEnabled(): boolean {
+    return this._raw;
+  }
+
+  enableRaw(): void {
+    this._raw = true;
+    for (const pub of this._publishers.values()) {
+      pub.connection.enableRaw();
     }
   }
 
