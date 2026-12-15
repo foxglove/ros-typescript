@@ -36,11 +36,8 @@ export type SubscribeOpts = {
   md5sum?: string;
   tcpNoDelay?: boolean;
   /**
-   * Opt-in raw mode, for callers that only need serialized messages. A subscription always emits
-   * "rawHeader" events with the TCPROS connection header, whose `message_definition` is left
-   * unparsed, and "rawMessage" events with the serialized message bytes. It only parses the
-   * message definition and deserializes messages, emitting "header" and "message" events, once a
-   * subscribe() call for the topic has passed `raw` as false or left it out.
+   * Only emit "rawHeader" and "rawMessage" events, without decoding messages. Ignored if the topic
+   * already has a decoded subscription.
    */
   raw?: boolean;
 };
@@ -173,10 +170,8 @@ export class RosNode extends EventEmitter<RosNodeEvents> {
     // Check if we are already subscribed
     let subscription = this.subscriptions.get(topic);
     if (subscription != undefined) {
-      // Raw and decoded subscribers share one subscription. Raw events are always emitted, so
-      // only a decoded subscriber joining a raw subscription changes anything
-      if (!raw && !subscription.decoding()) {
-        this._log?.debug?.(`enabling message decoding for existing subscription to ${topic}`);
+      // Raw events are always emitted, so only a decoded subscriber joining needs a change
+      if (!raw) {
         subscription.enableDecoding();
       }
       this._log?.debug?.(`reusing existing subscribtion to ${topic} (${dataType})`);

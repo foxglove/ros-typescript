@@ -23,14 +23,8 @@ export interface TcpConnectionEvents {
 
 export type TcpConnectionOpts = {
   /**
-   * Whether to parse the message definition and deserialize messages, emitting "header" and
-   * "message" events. Defaults to true. When false, no MessageReader is created and
-   * MessageReader.readMessage() is never called. Decoding can be turned on later with
-   * enableDecoding().
-   *
-   * "rawHeader" and "rawMessage" events, with the TCPROS header and the serialized message
-   * bytes, are emitted either way. An exception thrown by a "rawHeader" or "rawMessage" listener
-   * is emitted as an "error" event and does not close the connection.
+   * Whether to deserialize messages and emit "header" and "message" events (default true).
+   * "rawHeader" and "rawMessage" events are always emitted.
    */
   decode?: boolean;
 };
@@ -147,26 +141,15 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     return this._msgReader;
   }
 
-  decoding(): boolean {
-    return this._decode;
-  }
-
-  // Starts deserializing messages. If the header has already been received, messages that arrive
-  // from now on are decoded, but no "header" event is emitted for it. If its message definition
-  // can't be parsed, the failure is emitted as an "error" event and messages are not decoded
+  // Decodes messages received from now on. If the header already arrived, no "header" event is
+  // emitted for it
   enableDecoding(): void {
     if (this._decode) {
       return;
     }
     this._decode = true;
     if (!this._readingHeader) {
-      try {
-        this._initDecoding();
-      } catch (unk) {
-        const err = unk instanceof Error ? unk : new Error(String(unk));
-        this._log?.warn?.(`${this.toString()} cannot decode messages: ${err}`);
-        this.emit("error", err);
-      }
+      this._emitErrors("cannot decode messages", () => this._initDecoding());
     }
   }
 
@@ -289,7 +272,7 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       this._readingHeader = false;
 
       this._header = TcpConnection.ParseHeader(msgData);
-      this._emitRaw(() => this.emit("rawHeader", this._header));
+      this._emitErrors("rawHeader listener threw", () => this.emit("rawHeader", this._header));
 
       if (this._decode) {
         const msgReader = this._initDecoding();
@@ -298,9 +281,8 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     } else {
       this._stats.messagesReceived++;
 
-      this._emitRaw(() => this.emit("rawMessage", msgData));
+      this._emitErrors("rawMessage listener threw", () => this.emit("rawMessage", msgData));
 
-      // _msgReader is only set once decoding is enabled
       if (this._msgReader != undefined) {
         try {
           const bytes = new Uint8Array(msgData.buffer, msgData.byteOffset, msgData.length);
@@ -314,22 +296,20 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     }
   };
 
-  // Parses the message definition from the received header and creates a MessageReader. Throws
-  // if the definition can't be parsed
   private _initDecoding(): MessageReader {
     this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
     this._msgReader = new MessageReader(this._msgDefinition);
     return this._msgReader;
   }
 
-  // Runs a raw event emit, reporting listener exceptions as "error" events. Otherwise an exception
-  // would propagate to _handleData() and close the connection, as if the stream were corrupt
-  private _emitRaw(emit: () => void): void {
+  // Reports an exception from `fn` as an "error" event. Letting it reach _handleData() would close
+  // the connection as if the stream were corrupt
+  private _emitErrors(context: string, fn: () => void): void {
     try {
-      emit();
+      fn();
     } catch (unk) {
       const err = unk instanceof Error ? unk : new Error(String(unk));
-      this._log?.warn?.(`${this.toString()} raw listener threw: ${err}`);
+      this._log?.warn?.(`${this.toString()} ${context}: ${err}`);
       this.emit("error", err);
     }
   }

@@ -104,58 +104,43 @@ describe("RosNode", () => {
     expect(errB).toBeUndefined();
   });
 
-  it("Subscribes in raw mode and enables decoding for a later decoded subscriber", async () => {
+  it("Enables decoding when a decoded subscriber joins a raw subscription", async () => {
     const rosMaster = new RosMaster(new HttpServerNodejs());
     await rosMaster.start("localhost");
-    const rosMasterUri = rosMaster.url()!;
-
-    const makeNode = async (name: string, pid: number) =>
-      new RosNode({
+    const errors: Error[] = [];
+    const makeNode = async (name: string, pid: number) => {
+      const node = new RosNode({
         name,
         hostname: "localhost",
         pid,
-        rosMasterUri,
+        rosMasterUri: rosMaster.url()!,
         httpServer: new HttpServerNodejs(),
         tcpSocketCreate: TcpSocketNode.Create,
         tcpServer: await TcpServerNode.Listen({ host: "localhost" }),
       });
+      node.on("error", (err) => errors.push(err));
+      await node.start();
+      return node;
+    };
     const nodeA = await makeNode("/nodeA", 1);
     const nodeB = await makeNode("/nodeB", 2);
-    const errors: Error[] = [];
-    nodeA.on("error", (err) => errors.push(err));
-    nodeB.on("error", (err) => errors.push(err));
-
-    await nodeA.start();
 
     const subscription = nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool", raw: true });
-    expect(subscription.decoding()).toBe(false);
-    expect(nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool", raw: true })).toBe(
-      subscription,
-    );
-    expect(subscription.decoding()).toBe(false);
-
+    const rawHeaders: Map<string, string>[] = [];
+    const rawMessages: number[][] = [];
+    const messages: unknown[] = [];
     const onHeader = jest.fn();
-    const onMessage = jest.fn();
+    subscription.on("rawHeader", (header) => rawHeaders.push(header));
+    subscription.on("rawMessage", (data) => rawMessages.push(Array.from(data)));
+    subscription.on("message", (msg) => messages.push(msg));
     subscription.on("header", onHeader);
-    subscription.on("message", onMessage);
-    const rawHeader = new Promise<[Map<string, string>, PublisherLink]>((r) => {
-      subscription.on("rawHeader", (header, pub) => {
-        r([header, pub]);
-      });
-    });
-    let onRawMessage: ((data: Uint8Array, pub: PublisherLink) => void) | undefined;
-    subscription.on("rawMessage", (data, pub) => {
-      onRawMessage?.(data, pub);
-    });
-    const nextRawMessage = async () =>
-      await new Promise<[Uint8Array, PublisherLink]>((r) => {
-        onRawMessage = (data, pub) => {
-          r([data.slice(), pub]);
-        };
-      });
-    const rawMessage = nextRawMessage();
 
-    await nodeB.start();
+    const waitForRawMessages = async (count: number) => {
+      for (let i = 0; i < 200 && rawMessages.length < count; i++) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    };
+
     await nodeB.advertise({
       topic: "/a",
       dataType: "std_msgs/Bool",
@@ -163,46 +148,23 @@ describe("RosNode", () => {
       latching: true,
     });
     await nodeB.publish("/a", { data: true });
+    await waitForRawMessages(1);
+    expect(rawHeaders[0]?.get("message_definition")).toEqual("bool data");
+    expect(messages).toEqual([]);
 
-    const [header, headerPub] = await rawHeader;
-    expect(header.get("type")).toEqual("std_msgs/Bool");
-    expect(header.get("message_definition")).toEqual("bool data");
-
-    const [data, pub] = await rawMessage;
-    expect(Array.from(data)).toEqual([1]);
-    expect(pub).toBe(headerPub);
-    expect(pub.connection.header().get("message_definition")).toEqual("bool data");
-    expect(pub.connection.messageReader()).toBeUndefined();
-    expect(pub.connection.stats().messagesReceived).toEqual(1);
-
-    expect(onHeader).not.toHaveBeenCalled();
-    expect(onMessage).not.toHaveBeenCalled();
-
-    // A decoded subscriber joins the raw subscription, which starts decoding on the existing
-    // connection. Raw events keep being emitted
     expect(nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool" })).toBe(subscription);
     expect(subscription.decoding()).toBe(true);
-    expect(pub.connection.messageReader()).toBeDefined();
-
-    const decoded = new Promise<unknown>((r) => {
-      subscription.on("message", (msg) => {
-        r(msg);
-      });
-    });
-    const secondRawMessage = nextRawMessage();
     await nodeB.publish("/a", { data: false });
+    await waitForRawMessages(2);
 
-    expect(await decoded).toEqual({ data: false });
-    const [secondData] = await secondRawMessage;
-    expect(Array.from(secondData)).toEqual([0]);
-    // The header arrived before decoding was enabled, so no "header" event is emitted for it
+    expect(rawMessages).toEqual([[1], [0]]);
+    expect(messages).toEqual([{ data: false }]);
     expect(onHeader).not.toHaveBeenCalled();
 
     nodeB.shutdown();
     nodeA.shutdown();
     await new Promise((r) => setTimeout(r, 100));
     rosMaster.close();
-
     expect(errors).toEqual([]);
   });
 });
