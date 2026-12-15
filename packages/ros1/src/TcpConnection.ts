@@ -152,14 +152,21 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
   }
 
   // Starts deserializing messages. If the header has already been received, messages that arrive
-  // from now on are decoded, but no "header" event is emitted for it
+  // from now on are decoded, but no "header" event is emitted for it. If its message definition
+  // can't be parsed, the failure is emitted as an "error" event and messages are not decoded
   enableDecoding(): void {
     if (this._decode) {
       return;
     }
     this._decode = true;
     if (!this._readingHeader) {
-      this._initDecoding();
+      try {
+        this._initDecoding();
+      } catch (unk) {
+        const err = unk instanceof Error ? unk : new Error(String(unk));
+        this._log?.warn?.(`${this.toString()} cannot decode messages: ${err}`);
+        this.emit("error", err);
+      }
     }
   }
 
@@ -286,9 +293,7 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
 
       if (this._decode) {
         const msgReader = this._initDecoding();
-        if (msgReader != undefined) {
-          this.emit("header", this._header, this._msgDefinition, msgReader);
-        }
+        this.emit("header", this._header, this._msgDefinition, msgReader);
       }
     } else {
       this._stats.messagesReceived++;
@@ -309,21 +314,12 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     }
   };
 
-  // Parses the message definition from the received header and creates a MessageReader. A failure
-  // is reported as an "error" event without closing the connection, so serialized messages keep
-  // flowing to "rawMessage" listeners. Reconnecting would not help, since the publisher would
-  // send the same definition again
-  private _initDecoding(): MessageReader | undefined {
-    try {
-      this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
-      this._msgReader = new MessageReader(this._msgDefinition);
-      return this._msgReader;
-    } catch (unk) {
-      const err = unk instanceof Error ? unk : new Error(String(unk));
-      this._log?.warn?.(`${this.toString()} cannot decode messages: ${err}`);
-      this.emit("error", err);
-      return undefined;
-    }
+  // Parses the message definition from the received header and creates a MessageReader. Throws
+  // if the definition can't be parsed
+  private _initDecoding(): MessageReader {
+    this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
+    this._msgReader = new MessageReader(this._msgDefinition);
+    return this._msgReader;
   }
 
   // Runs a raw event emit, reporting listener exceptions as "error" events. Otherwise an exception

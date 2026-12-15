@@ -93,7 +93,7 @@ A node has one subscription per topic, shared by every `subscribe()` call for th
 - A raw subscriber that joins a decoded subscription gets `rawHeader` and `rawMessage` events. Decoding continues.
 - A decoded subscriber that joins a raw subscription turns decoding on, and stays on until the topic is unsubscribed. `message` events start with the next message. A `header` event is not emitted for publisher connections whose header already arrived. Read `publisher.connection.messageDefinition()` instead.
 
-If a `rawHeader` or `rawMessage` listener throws, the subscription emits the exception as an `error` event and keeps the connection open. If the message definition can't be parsed, the subscription emits an `error` event and keeps emitting `rawMessage` events, but no `message` events.
+If a `rawHeader` or `rawMessage` listener throws, the subscription emits the exception as an `error` event and keeps the connection open. If decoding is turned on after a connection's header arrived and its message definition can't be parsed, the subscription emits an `error` event and keeps emitting `rawMessage` events, but no `message` events.
 
 ### Test
 

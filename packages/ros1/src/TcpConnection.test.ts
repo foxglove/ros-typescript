@@ -242,7 +242,7 @@ describe("TcpConnection", () => {
     await closeServer(server);
   });
 
-  it("Keeps forwarding raw messages when the message definition cannot be decoded", async () => {
+  it("Reports an unparsable definition when decoding is enabled after the header", async () => {
     const header = new Map(HEADER);
     header.set("message_definition", "this is ! not a valid definition");
     const payloads = [new Uint8Array([1]), new Uint8Array([2])];
@@ -250,17 +250,19 @@ describe("TcpConnection", () => {
     const server = net.createServer((client) => {
       client.on("data", () => {
         client.write(withLengthPrefix(TcpConnection.SerializeHeader(header)));
-        for (const payload of payloads) {
-          client.write(withLengthPrefix(payload));
-        }
+        client.write(withLengthPrefix(payloads[0]!));
+        // Send the second message only after decoding has been enabled
+        setTimeout(() => {
+          client.write(withLengthPrefix(payloads[1]!));
+        }, 50);
       });
     });
     const port = await listen(server);
 
-    // Decoding is on by default
     const socket = new TcpSocketNode("localhost", port, new net.Socket());
-    const connection = new TcpConnection(socket, "localhost", port, CLIENT_HEADER);
-    expect(connection.decoding()).toBe(true);
+    const connection = new TcpConnection(socket, "localhost", port, CLIENT_HEADER, undefined, {
+      decode: false,
+    });
 
     const errors: Error[] = [];
     const onHeader = jest.fn();
@@ -268,24 +270,35 @@ describe("TcpConnection", () => {
     connection.on("error", (err) => errors.push(err));
     connection.on("header", onHeader);
     connection.on("message", onMessage);
-    const rawMessages = new Promise<number[]>((resolve) => {
-      const received: number[] = [];
-      connection.on("rawMessage", (data) => {
-        received.push(data[0]!);
-        if (received.length === payloads.length) {
-          resolve(received);
-        }
-      });
+    let rawMessageReceived: (() => void) | undefined;
+    const rawMessages: number[] = [];
+    connection.on("rawMessage", (data) => {
+      rawMessages.push(data[0]!);
+      rawMessageReceived?.();
     });
+    const nextRawMessage = async (): Promise<void> => {
+      await new Promise<void>((resolve) => {
+        rawMessageReceived = resolve;
+      });
+    };
 
+    const firstRawMessage = nextRawMessage();
     await socket.connect();
+    await firstRawMessage;
 
-    expect(await rawMessages).toEqual([1, 2]);
+    const secondRawMessage = nextRawMessage();
+    expect(() => {
+      connection.enableDecoding();
+    }).not.toThrow();
     expect(errors).toHaveLength(1);
     expect(errors[0]!.message).toContain("invalid syntax");
+    expect(connection.messageReader()).toBeUndefined();
+
+    await secondRawMessage;
+    expect(rawMessages).toEqual([1, 2]);
+    expect(errors).toHaveLength(1);
     expect(onHeader).not.toHaveBeenCalled();
     expect(onMessage).not.toHaveBeenCalled();
-    expect(connection.messageReader()).toBeUndefined();
     expect(connection.connected()).toBe(true);
     expect(connection.retries).toEqual(0);
 
