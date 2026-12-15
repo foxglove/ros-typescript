@@ -91,6 +91,19 @@ describe("RosTcpMessageStream", () => {
     expect(messages).toEqual([new Uint8Array([45, 46, 47]), new Uint8Array([48, 49])]);
   });
 
+  it("emits plain Uint8Arrays for Node.js Buffer chunks", () => {
+    const stream = new RosTcpMessageStream();
+
+    const messages: Uint8Array[] = [];
+    stream.on("message", (msg) => messages.push(msg));
+
+    stream.addData(Buffer.from([2, 0, 0, 0, 42, 43]));
+
+    expect(messages).toHaveLength(1);
+    expect(Buffer.isBuffer(messages[0])).toBe(false);
+    expect(Array.from(messages[0]!)).toEqual([42, 43]);
+  });
+
   it("fails on invalid stream data", () => {
     // 1000000001 === 0x3B9ACA01
     expect(() => {

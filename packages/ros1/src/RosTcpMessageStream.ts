@@ -18,20 +18,23 @@ export class RosTcpMessageStream extends EventEmitter<RosTcpMessageStreamEvents>
   private _bytesNeeded = 4;
   private _chunks: Uint8Array[] = [];
 
-  addData(chunk: Uint8Array): void {
+  addData(data: Uint8Array): void {
+    // A plain Uint8Array view, so subarray() doesn't return a subclass such as a Node.js Buffer,
+    // whose slice() would not copy
+    const chunk = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     let idx = 0;
     while (idx < chunk.length) {
       if (chunk.length - idx < this._bytesNeeded) {
         // If we didn't receive enough bytes to complete the current message or
         // message length field, store this chunk and continue on
-        this._chunks.push(new Uint8Array(chunk.buffer, chunk.byteOffset + idx, chunk.length - idx));
+        this._chunks.push(chunk.subarray(idx));
         this._bytesNeeded -= chunk.length - idx;
         return;
       }
 
       // Store the final chunk needed to complete the current message or message
       // length field
-      this._chunks.push(new Uint8Array(chunk.buffer, chunk.byteOffset + idx, this._bytesNeeded));
+      this._chunks.push(chunk.subarray(idx, idx + this._bytesNeeded));
       idx += this._bytesNeeded;
 
       const payload = concatData(this._chunks);
