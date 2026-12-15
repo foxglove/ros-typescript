@@ -64,7 +64,7 @@ void main();
 
 Pass `raw: true` to `subscribe()` to receive serialized message bytes without deserializing them, for example to forward messages to another process or record them. Raw subscriptions never call `MessageReader.readMessage()`, do not parse the message definition, and do not create a `MessageReader`. Instead of `header` and `message` events, they emit:
 
-- `rawHeader`: `(header, messageDefinitionText, publisher)` once per publisher connection, with the TCPROS connection header as a `Map` and its unparsed `message_definition`.
+- `rawHeader`: `(header, publisher)` once per publisher connection, with the TCPROS connection header as a `Map`. The unparsed message definition is `header.get("message_definition")`, which is `undefined` if the publisher didn't send one.
 - `rawMessage`: `(data, publisher)` for each message, with the serialized message bytes. The bytes can be a view into a larger buffer, so use `data.slice()` if you need a standalone copy.
 
 ```ts
@@ -74,7 +74,8 @@ const sub = rosNode.subscribe({
   raw: true,
 });
 
-sub.on("rawHeader", (header, messageDefinitionText, pub) => {
+sub.on("rawHeader", (header, pub) => {
+  const messageDefinition = header.get("message_definition");
   console.log(`${header.get("type")} from ${pub.connection.getTransportInfo()}`);
 });
 
@@ -82,6 +83,8 @@ sub.on("rawMessage", (data, pub) => {
   // Forward the serialized bytes
 });
 ```
+
+If a `rawHeader` or `rawMessage` listener throws, the subscription emits the exception as an `error` event and keeps the connection open.
 
 A topic has a single subscription per node, so subscribing to a topic again with a different `raw` value throws.
 

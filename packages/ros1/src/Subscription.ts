@@ -40,12 +40,11 @@ export interface SubscriptionEvents {
     msgReader: MessageReader,
   ) => void;
   message: (msg: unknown, data: Uint8Array, publisher: PublisherLink) => void;
-  /** Emitted instead of "header" when the subscription is in raw mode. */
-  rawHeader: (
-    header: Map<string, string>,
-    messageDefinitionText: string,
-    publisher: PublisherLink,
-  ) => void;
+  /**
+   * Emitted instead of "header" when the subscription is in raw mode, once per publisher
+   * connection. The unparsed message definition is `header.get("message_definition")`.
+   */
+  rawHeader: (header: Map<string, string>, publisher: PublisherLink) => void;
   /** Emitted instead of "message" when the subscription is in raw mode. */
   rawMessage: (data: Uint8Array, publisher: PublisherLink) => void;
   error: (err: Error) => void;
@@ -94,7 +93,7 @@ export class Subscription extends EventEmitter<SubscriptionEvents> {
 
     connection.on("header", (header, def, reader) => this.emit("header", header, def, reader));
     connection.on("message", (msg, data) => this.emit("message", msg, data, publisher));
-    connection.on("rawHeader", (header, def) => this.emit("rawHeader", header, def, publisher));
+    connection.on("rawHeader", (header) => this.emit("rawHeader", header, publisher));
     connection.on("rawMessage", (data) => this.emit("rawMessage", data, publisher));
     connection.on("error", (err) => this.emit("error", err));
   }

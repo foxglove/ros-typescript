@@ -37,8 +37,8 @@ export type SubscribeOpts = {
   tcpNoDelay?: boolean;
   /**
    * Opt-in raw mode. Messages are not deserialized; the subscription emits "rawMessage" events
-   * with the serialized message bytes, and "rawHeader" events with the TCPROS connection header
-   * and its unparsed `message_definition`, instead of "message" and "header" events.
+   * with the serialized message bytes, and "rawHeader" events with the TCPROS connection header,
+   * whose `message_definition` is left unparsed, instead of "message" and "header" events.
    */
   raw?: boolean;
 };

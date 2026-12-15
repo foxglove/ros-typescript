@@ -159,10 +159,8 @@ describe("TcpConnection", () => {
     connection.on("message", onMessage);
     connection.on("error", onError);
 
-    const rawHeader = new Promise<[Map<string, string>, string]>((resolve) => {
-      connection.on("rawHeader", (hdr, def) => {
-        resolve([hdr, def]);
-      });
+    const rawHeader = new Promise<Map<string, string>>((resolve) => {
+      connection.on("rawHeader", resolve);
     });
     const rawMessages = new Promise<Uint8Array[]>((resolve) => {
       const received: Uint8Array[] = [];
@@ -176,9 +174,9 @@ describe("TcpConnection", () => {
 
     await socket.connect();
 
-    const [receivedHeader, receivedDefinition] = await rawHeader;
+    const receivedHeader = await rawHeader;
     expect(receivedHeader).toEqual(header);
-    expect(receivedDefinition).toEqual(messageDefinitionText);
+    expect(receivedHeader.get("message_definition")).toEqual(messageDefinitionText);
     expect(await rawMessages).toEqual(payloads);
 
     expect(connection.header()).toEqual(header);
@@ -188,6 +186,57 @@ describe("TcpConnection", () => {
     expect(onHeader).not.toHaveBeenCalled();
     expect(onMessage).not.toHaveBeenCalled();
     expect(onError).not.toHaveBeenCalled();
+
+    connection.close();
+    await closeServer(server);
+  });
+
+  it("Reports raw listener exceptions as errors without closing the connection", async () => {
+    const payloads = [new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3])];
+
+    const server = net.createServer((client) => {
+      client.on("data", () => {
+        client.write(withLengthPrefix(TcpConnection.SerializeHeader(HEADER)));
+        for (const payload of payloads) {
+          client.write(withLengthPrefix(payload));
+        }
+      });
+    });
+    const port = await listen(server);
+
+    const socket = new TcpSocketNode("localhost", port, new net.Socket());
+    const connection = new TcpConnection(socket, "localhost", port, CLIENT_HEADER, undefined, {
+      raw: true,
+    });
+
+    const errors: Error[] = [];
+    connection.on("error", (err) => errors.push(err));
+    connection.on("rawHeader", () => {
+      throw new Error("header listener failed");
+    });
+    const rawMessages = new Promise<number[]>((resolve) => {
+      const received: number[] = [];
+      connection.on("rawMessage", (data) => {
+        received.push(data[0]!);
+        if (received.length === payloads.length) {
+          resolve(received);
+        }
+        if (data[0] === 2) {
+          throw new Error("message listener failed");
+        }
+      });
+    });
+
+    await socket.connect();
+
+    // Every message after the throwing listeners is still delivered on the same connection
+    expect(await rawMessages).toEqual([1, 2, 3]);
+    expect(errors.map((err) => err.message)).toEqual([
+      "header listener failed",
+      "message listener failed",
+    ]);
+    expect(connection.connected()).toBe(true);
+    expect(connection.retries).toEqual(0);
 
     connection.close();
     await closeServer(server);

@@ -130,9 +130,9 @@ describe("RosNode", () => {
     const onMessage = jest.fn();
     subscription.on("header", onHeader);
     subscription.on("message", onMessage);
-    const rawHeader = new Promise<[Map<string, string>, string, PublisherLink]>((r) => {
-      subscription.on("rawHeader", (header, def, pub) => {
-        r([header, def, pub]);
+    const rawHeader = new Promise<[Map<string, string>, PublisherLink]>((r) => {
+      subscription.on("rawHeader", (header, pub) => {
+        r([header, pub]);
       });
     });
     const rawMessage = new Promise<[Uint8Array, PublisherLink]>((r) => {
@@ -150,10 +150,9 @@ describe("RosNode", () => {
     });
     await nodeB.publish("/a", { data: true });
 
-    const [header, messageDefinitionText, headerPub] = await rawHeader;
+    const [header, headerPub] = await rawHeader;
     expect(header.get("type")).toEqual("std_msgs/Bool");
     expect(header.get("message_definition")).toEqual("bool data");
-    expect(messageDefinitionText).toEqual("bool data");
 
     const [data, pub] = await rawMessage;
     expect(Array.from(data)).toEqual([1]);

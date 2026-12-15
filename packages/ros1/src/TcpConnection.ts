@@ -16,7 +16,7 @@ export interface TcpConnectionEvents {
     messageReader: MessageReader,
   ) => void;
   message: (msg: unknown, msgData: Uint8Array) => void;
-  rawHeader: (header: Map<string, string>, messageDefinitionText: string) => void;
+  rawHeader: (header: Map<string, string>) => void;
   rawMessage: (msgData: Uint8Array) => void;
   error: (err: Error) => void;
 }
@@ -25,7 +25,9 @@ export type TcpConnectionOpts = {
   /**
    * When true, the connection does not parse the message definition or deserialize messages.
    * Instead of "header" and "message" events, "rawHeader" and "rawMessage" events are emitted
-   * with the TCPROS header and the serialized message bytes.
+   * with the TCPROS header and the serialized message bytes. An exception thrown by a
+   * "rawHeader" or "rawMessage" listener is emitted as an "error" event and does not close the
+   * connection.
    */
   raw?: boolean;
 };
@@ -262,9 +264,9 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
 
       this._header = TcpConnection.ParseHeader(msgData);
       if (this.raw) {
-        // Raw mode forwards serialized bytes, so the message definition is passed through as text
-        // without being parsed and no MessageReader is created
-        this.emit("rawHeader", this._header, this._header.get("message_definition") ?? "");
+        // Raw mode forwards serialized bytes, so the message definition is left unparsed in the
+        // header and no MessageReader is created
+        this._emitRaw(() => this.emit("rawHeader", this._header));
       } else {
         this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
         this._msgReader = new MessageReader(this._msgDefinition);
@@ -274,7 +276,7 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       this._stats.messagesReceived++;
 
       if (this.raw) {
-        this.emit("rawMessage", msgData);
+        this._emitRaw(() => this.emit("rawMessage", msgData));
       } else if (this._msgReader != null) {
         try {
           const bytes = new Uint8Array(msgData.buffer, msgData.byteOffset, msgData.length);
@@ -287,6 +289,18 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       }
     }
   };
+
+  // Runs a raw event emit, reporting listener exceptions as "error" events. Otherwise an exception
+  // would propagate to _handleData() and close the connection, as if the stream were corrupt
+  private _emitRaw(emit: () => void): void {
+    try {
+      emit();
+    } catch (unk) {
+      const err = unk instanceof Error ? unk : new Error(String(unk));
+      this._log?.warn?.(`${this.toString()} raw listener threw: ${err}`);
+      this.emit("error", err);
+    }
+  }
 
   static Uri(address: string, port: number): string {
     // RFC2732 requires IPv6 addresses that include ":" characters to be wrapped in "[]" brackets
