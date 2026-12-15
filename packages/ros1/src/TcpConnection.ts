@@ -260,8 +260,18 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       this._readingHeader = false;
 
       this._header = TcpConnection.ParseHeader(msgData);
-      this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
-      this._msgReader = new MessageReader(this._msgDefinition);
+      try {
+        this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
+        this._msgReader = new MessageReader(this._msgDefinition);
+      } catch (unk) {
+        // Report the failure without closing the connection. The stream itself is intact, and
+        // reconnecting would not help since the publisher would send the same definition again.
+        // Without a MessageReader, received messages are counted but not decoded
+        const err = unk instanceof Error ? unk : new Error(String(unk));
+        this._log?.warn?.(`${this.toString()} cannot decode messages: ${err}`);
+        this.emit("error", err);
+        return;
+      }
       this.emit("header", this._header, this._msgDefinition, this._msgReader);
     } else {
       this._stats.messagesReceived++;

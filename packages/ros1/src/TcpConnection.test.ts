@@ -162,4 +162,62 @@ describe("TcpConnection", () => {
     connection.close();
     await new Promise((resolve) => server.close(resolve));
   });
+
+  it("Reports an unparsable message definition without closing the connection", async () => {
+    const header = new Map(HEADER);
+    header.set("message_definition", "this is ! not a valid definition");
+
+    let serverConnections = 0;
+    const server = net.createServer((client) => {
+      serverConnections++;
+      client.on("data", () => {
+        const serializedHeader = TcpConnection.SerializeHeader(header);
+        const lengthPrefix = new Uint8Array(4);
+        new DataView(lengthPrefix.buffer).setUint32(0, serializedHeader.byteLength, true);
+        client.write(lengthPrefix);
+        client.write(serializedHeader);
+        client.write(new Uint8Array([0x03, 0x00, 0x00, 0x00, 0x45, 0x56, 0xff]));
+        client.write(new Uint8Array([0x03, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03]));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(undefined, undefined, undefined, resolve));
+    const port = (server.address() as AddressInfo).port;
+
+    const socket = new TcpSocketNode("localhost", port, new net.Socket());
+    const connection = new TcpConnection(socket, "localhost", port, CLIENT_HEADER);
+    const errors: Error[] = [];
+    const onHeader = jest.fn();
+    const onMessage = jest.fn();
+    connection.on("error", (err) => errors.push(err));
+    connection.on("header", onHeader);
+    connection.on("message", onMessage);
+
+    await socket.connect();
+
+    // Both messages arrive on the original connection, even though they can't be decoded
+    for (let i = 0; i < 100 && connection.stats().messagesReceived < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(connection.stats().messagesReceived).toEqual(2);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.message).toContain("invalid syntax");
+    expect(onHeader).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(connection.messageReader()).toBeUndefined();
+    expect(connection.header()).toEqual(header);
+    expect(connection.connected()).toBe(true);
+    expect(connection.retries).toEqual(0);
+    expect(serverConnections).toEqual(1);
+
+    connection.close();
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => {
+        if (err != undefined) {
+          reject(err);
+        } else {
+          resolve();
+        }
+      }),
+    );
+  });
 });
