@@ -60,6 +60,24 @@ async function main() {
 void main();
 ```
 
+### Raw subscriptions
+
+Pass `raw: true` to `subscribe()` to forward or record serialized messages without decoding them. A raw subscription doesn't parse the message definition or deserialize messages. Instead of `header` and `message` events, it emits:
+
+- `rawHeader(header, publisher)`: once per publisher connection, with the TCPROS header. The message definition is `header.get("message_definition")`, unparsed.
+- `rawMessage(data, publisher)`: the serialized bytes of each message. `data` can be a view into a larger buffer, so use `data.slice()` to keep a copy.
+
+```ts
+const sub = rosNode.subscribe({ topic: "/chatter", dataType: "std_msgs/String", raw: true });
+sub.on("rawMessage", (data, publisher) => {
+  // Forward the serialized bytes
+});
+```
+
+A topic has one subscription per node, so subscribing to a topic again with a different `raw` value throws. A decoded subscription's `message` events also include the serialized bytes.
+
+An exception thrown by a `rawHeader`, `rawMessage` or `message` listener is emitted as an `error` event and doesn't close the connection.
+
 ### Test
 
 `yarn test`

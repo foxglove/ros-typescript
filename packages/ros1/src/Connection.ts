@@ -19,6 +19,8 @@ export interface Connection {
     ) => void,
   ): this;
   on(eventName: "message", listener: (msg: unknown, data: Uint8Array) => void): this;
+  on(eventName: "rawHeader", listener: (header: Map<string, string>) => void): this;
+  on(eventName: "rawMessage", listener: (data: Uint8Array) => void): this;
   on(eventName: "error", listener: (err: Error) => void): this;
 
   transportType(): string;

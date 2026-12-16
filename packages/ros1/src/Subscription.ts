@@ -30,6 +30,7 @@ type SubscriptionOpts = {
   md5sum: string;
   dataType: string;
   tcpNoDelay: boolean;
+  raw?: boolean;
 };
 
 export interface SubscriptionEvents {
@@ -39,6 +40,9 @@ export interface SubscriptionEvents {
     msgReader: MessageReader,
   ) => void;
   message: (msg: unknown, data: Uint8Array, publisher: PublisherLink) => void;
+  // Emitted by raw subscriptions, instead of "header" and "message"
+  rawHeader: (header: Map<string, string>, publisher: PublisherLink) => void;
+  rawMessage: (data: Uint8Array, publisher: PublisherLink) => void;
   error: (err: Error) => void;
 }
 
@@ -47,14 +51,16 @@ export class Subscription extends EventEmitter<SubscriptionEvents> {
   readonly md5sum: string;
   readonly dataType: string;
   readonly tcpNoDelay: boolean;
+  readonly raw: boolean;
   private _publishers = new Map<number, PublisherLink>();
 
-  constructor({ name, md5sum, dataType, tcpNoDelay }: SubscriptionOpts) {
+  constructor({ name, md5sum, dataType, tcpNoDelay, raw = false }: SubscriptionOpts) {
     super();
     this.name = name;
     this.md5sum = md5sum;
     this.dataType = dataType;
     this.tcpNoDelay = tcpNoDelay;
+    this.raw = raw;
   }
 
   close(): void {
@@ -79,6 +85,8 @@ export class Subscription extends EventEmitter<SubscriptionEvents> {
 
     connection.on("header", (header, def, reader) => this.emit("header", header, def, reader));
     connection.on("message", (msg, data) => this.emit("message", msg, data, publisher));
+    connection.on("rawHeader", (header) => this.emit("rawHeader", header, publisher));
+    connection.on("rawMessage", (data) => this.emit("rawMessage", data, publisher));
     connection.on("error", (err) => this.emit("error", err));
   }
 

@@ -1,7 +1,7 @@
 import net from "net";
 import type { AddressInfo } from "net";
 
-import { TcpConnection } from "./TcpConnection";
+import { TcpConnection, TcpConnectionOpts } from "./TcpConnection";
 import { TcpSocket } from "./TcpTypes";
 import { TcpSocketNode } from "./nodejs/TcpSocketNode";
 
@@ -38,6 +38,74 @@ const HEADER = new Map<string, string>([
 const HEADER_DATA = hexToUint8Array(
   "1300000063616c6c657269643d2f747572746c6573696d0a0000006c61746368696e673d30270000006d643573756d3d33353338393165333534343931633531616162653332646636373366623434362b0000006d6573736167655f646566696e6974696f6e3d75696e743820720a75696e743820670a75696e743820620a1b000000746f7069633d2f747572746c65312f636f6c6f725f73656e736f7214000000747970653d747572746c6573696d2f436f6c6f72",
 );
+
+function withLengthPrefix(data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(4 + data.byteLength);
+  new DataView(out.buffer).setUint32(0, data.byteLength, true);
+  out.set(data, 4);
+  return out;
+}
+
+async function waitFor(condition: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !condition(); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+// Connects a TcpConnection to a fake publisher that answers with `header`, and records the
+// connection's events. `addListeners` runs before connecting, after the recording listeners
+async function connectToPublisher(
+  header: Map<string, string>,
+  opts: TcpConnectionOpts,
+  addListeners?: (connection: TcpConnection) => void,
+) {
+  let publisher: net.Socket | undefined;
+  const server = net.createServer((client) => {
+    client.on("data", () => {
+      client.write(withLengthPrefix(TcpConnection.SerializeHeader(header)));
+      publisher = client;
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(undefined, undefined, undefined, resolve));
+  const port = (server.address() as AddressInfo).port;
+
+  const socket = new TcpSocketNode("localhost", port, new net.Socket());
+  const connection = new TcpConnection(socket, "localhost", port, CLIENT_HEADER, undefined, opts);
+  const events = {
+    headers: 0,
+    messages: [] as unknown[],
+    rawHeaders: [] as Map<string, string>[],
+    rawMessages: [] as number[][],
+    errors: [] as string[],
+  };
+  connection.on("header", () => events.headers++);
+  connection.on("message", (msg) => events.messages.push(msg));
+  connection.on("rawHeader", (hdr) => events.rawHeaders.push(hdr));
+  connection.on("rawMessage", (data) => events.rawMessages.push(Array.from(data)));
+  connection.on("error", (err) => events.errors.push(err.message));
+  addListeners?.(connection);
+
+  await socket.connect();
+  await waitFor(() => connection.header().size > 0);
+
+  return {
+    connection,
+    events,
+    // Sends a message and waits until the connection has received it
+    send: async (payload: number[]) => {
+      const received = connection.stats().messagesReceived;
+      publisher?.write(withLengthPrefix(new Uint8Array(payload)));
+      await waitFor(() => connection.stats().messagesReceived > received);
+    },
+    close: async () => {
+      connection.close();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+// A definition the parser rejects, to show raw mode never parses it
+const INVALID_HEADER = new Map(HEADER).set("message_definition", "this is ! not valid");
 
 describe("TcpConnection", () => {
   it("ParseHeader", () => {
@@ -219,5 +287,95 @@ describe("TcpConnection", () => {
         }
       }),
     );
+  });
+
+  it("Forwards raw headers and messages without decoding", async () => {
+    const { connection, events, send, close } = await connectToPublisher(INVALID_HEADER, {
+      raw: true,
+    });
+    await send([0x45]);
+    await send([1, 2, 3, 4, 5]);
+
+    expect(events.rawHeaders).toEqual([INVALID_HEADER]);
+    expect(events.rawMessages).toEqual([[0x45], [1, 2, 3, 4, 5]]);
+    expect(events).toMatchObject({ headers: 0, messages: [], errors: [] });
+    expect(connection.messageReader()).toBeUndefined();
+    await close();
+  });
+
+  it("Reports messages that can't be decoded without closing the connection", async () => {
+    const { connection, events, send, close } = await connectToPublisher(HEADER, {});
+    await send([1]); // Too short for the three uint8 fields
+    await send([1, 2, 3]);
+
+    expect(events.errors).toHaveLength(1);
+    expect(events.messages).toEqual([{ r: 1, g: 2, b: 3 }]);
+    expect(connection.connected()).toBe(true);
+    await close();
+  });
+
+  it("Reports raw listener exceptions as errors without closing the connection", async () => {
+    const { connection, events, send, close } = await connectToPublisher(
+      HEADER,
+      { raw: true },
+      (conn) => {
+        conn.on("rawHeader", () => {
+          throw new Error("header listener failed");
+        });
+        conn.on("rawMessage", (data) => {
+          if (data[0] === 2) {
+            throw new Error("message listener failed");
+          }
+        });
+      },
+    );
+    await send([1]);
+    await send([2]);
+    await send([3]);
+
+    expect(events.rawMessages).toEqual([[1], [2], [3]]);
+    expect(events.errors).toEqual(["header listener failed", "message listener failed"]);
+    expect(connection.connected()).toBe(true);
+    expect(connection.retries).toEqual(0);
+    await close();
+  });
+
+  it("Emits a new rawHeader and no stale bytes after reconnecting", async () => {
+    // Retry without the random backoff jitter
+    const random = jest.spyOn(Math, "random").mockReturnValue(0);
+    let serverConnections = 0;
+    const server = net.createServer((client) => {
+      const connectionNumber = ++serverConnections;
+      client.on("data", () => {
+        client.write(withLengthPrefix(HEADER_DATA));
+        client.write(withLengthPrefix(new Uint8Array([connectionNumber])));
+        if (connectionNumber === 1) {
+          // The start of a message that never completes, then a dropped connection
+          client.write(new Uint8Array([3, 0, 0, 0, 9]), () => client.destroy());
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(undefined, undefined, undefined, resolve));
+    const port = (server.address() as AddressInfo).port;
+
+    const socket = new TcpSocketNode("localhost", port, new net.Socket());
+    const connection = new TcpConnection(socket, "localhost", port, CLIENT_HEADER, undefined, {
+      raw: true,
+    });
+    const rawHeaders: Map<string, string>[] = [];
+    const rawMessages: number[][] = [];
+    connection.on("rawHeader", (header) => rawHeaders.push(header));
+    connection.on("rawMessage", (data) => rawMessages.push(Array.from(data)));
+
+    await connection.connect();
+    await waitFor(() => rawMessages.length >= 2);
+
+    expect(serverConnections).toEqual(2);
+    expect(rawHeaders).toEqual([HEADER, HEADER]);
+    expect(rawMessages).toEqual([[1], [2]]);
+
+    random.mockRestore();
+    connection.close();
+    await new Promise((resolve) => server.close(resolve));
   });
 });

@@ -16,8 +16,18 @@ export interface TcpConnectionEvents {
     messageReader: MessageReader,
   ) => void;
   message: (msg: unknown, msgData: Uint8Array) => void;
+  rawHeader: (header: Map<string, string>) => void;
+  rawMessage: (msgData: Uint8Array) => void;
   error: (err: Error) => void;
 }
+
+export type TcpConnectionOpts = {
+  /**
+   * Emit the TCPROS header and serialized messages as "rawHeader" and "rawMessage" events,
+   * instead of decoding them into "header" and "message" events. Defaults to false.
+   */
+  raw?: boolean;
+};
 
 // Implements a subscriber for the TCPROS transport. The actual TCP transport is
 // implemented in the passed in `socket` (TcpSocket). A transform stream is used
@@ -27,6 +37,7 @@ export interface TcpConnectionEvents {
 // implemented in `RosTcpMessageStream`.
 export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements Connection {
   retries = 0;
+  readonly raw: boolean;
 
   private _socket: TcpSocket;
   private _address: string;
@@ -55,8 +66,10 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     port: number,
     requestHeader: Map<string, string>,
     log?: LoggerService,
+    opts: TcpConnectionOpts = {},
   ) {
     super();
+    this.raw = opts.raw ?? false;
     this._socket = socket;
     this._address = address;
     this._port = port;
@@ -260,6 +273,14 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       this._readingHeader = false;
 
       this._header = TcpConnection.ParseHeader(msgData);
+      if (this.raw) {
+        try {
+          this.emit("rawHeader", this._header);
+        } catch (err) {
+          this._emitError(err);
+        }
+        return;
+      }
       try {
         this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
         this._msgReader = new MessageReader(this._msgDefinition);
@@ -276,18 +297,27 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     } else {
       this._stats.messagesReceived++;
 
-      if (this._msgReader != null) {
+      if (this.raw) {
         try {
-          const bytes = new Uint8Array(msgData.buffer, msgData.byteOffset, msgData.length);
-          const msg = this._msgReader.readMessage(bytes);
-          this.emit("message", msg, msgData);
-        } catch (unk) {
-          const err = unk instanceof Error ? unk : new Error(unk as string);
-          this.emit("error", err);
+          this.emit("rawMessage", msgData);
+        } catch (err) {
+          this._emitError(err);
+        }
+      } else if (this._msgReader != null) {
+        try {
+          this.emit("message", this._msgReader.readMessage(msgData), msgData);
+        } catch (err) {
+          this._emitError(err);
         }
       }
     }
   };
+
+  // Reports an exception thrown while handling a message, by decoding or by a listener. Letting it
+  // reach _handleData() would close the connection as if the stream were corrupt
+  private _emitError(unk: unknown): void {
+    this.emit("error", unk instanceof Error ? unk : new Error(String(unk)));
+  }
 
   static Uri(address: string, port: number): string {
     // RFC2732 requires IPv6 addresses that include ":" characters to be wrapped in "[]" brackets
