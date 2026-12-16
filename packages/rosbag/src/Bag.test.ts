@@ -127,7 +127,22 @@ describe("Bag", () => {
 
   it("reads correct fields on /tf message", async () => {
     const messages = await fullyReadBag(FILENAME, { topics: ["/tf"] });
-    expect(messages[0]!.message).toMatchSnapshot();
+    expect(messages[0]!.message).toEqual({
+      transforms: [
+        {
+          child_frame_id: "turtle2",
+          header: {
+            frame_id: "world",
+            seq: 0,
+            stamp: { sec: 1396293888, nsec: 56065082 },
+          },
+          transform: {
+            rotation: { x: 0, y: 0, z: 0, w: 1 },
+            translation: { x: 4, y: 9.088889122009277, z: 0 },
+          },
+        },
+      ],
+    });
   });
 
   it("can read bag twice at once", async () => {
