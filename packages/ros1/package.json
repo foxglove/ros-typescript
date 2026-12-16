@@ -1,6 +1,6 @@
 {
   "name": "@foxglove/ros1",
-  "version": "3.0.1",
+  "version": "3.1.0",
   "description": "Standalone TypeScript implementation of the ROS 1 (Robot Operating System) protocol with a pluggable transport layer",
   "license": "MIT",
   "keywords": [
