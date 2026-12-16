@@ -1,5 +1,5 @@
 import { parseRos2idl } from "@foxglove/ros2idl-parser";
-import { parse as parseMessageDefinition } from "@foxglove/rosmsg";
+import { addRos2InterfaceTypes, parse as parseMessageDefinition } from "@foxglove/rosmsg";
 
 import { MessageReader } from "./MessageReader";
 
@@ -692,6 +692,124 @@ module builtin_interfaces {
 
       reader.readMessage(exactBuffer);
       expect(reader.lastReadByteLength()).toBe(exactBuffer.byteLength);
+      expect(reader.lastReadHadTrailingBytes()).toBe(false);
+    });
+  });
+
+  describe("ROS 2 service and action types recorded by rosbag2", () => {
+    const DELIMITER = "=".repeat(80);
+    const FIBONACCI_SCHEMA = [
+      DELIMITER,
+      "ACTION: example_msgs/action/Fibonacci",
+      "int32 order",
+      "---",
+      "int32[] sequence",
+      "---",
+      "int32[] partial_sequence",
+    ].join("\n");
+    const ID = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    // Alignment padding (`PAD`) is non-zero so that a definition with a wrong field width reads
+    // padding into a value instead of decoding identically.
+    const PAD = 0xee;
+    const EVENT_INFO = [
+      ...[0x02, PAD, PAD, PAD, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00],
+      ...ID,
+      ...[PAD, PAD, PAD, PAD, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+    ];
+    const EXPECTED_EVENT_INFO = {
+      event_type: 2,
+      stamp: { sec: 1, nanosec: 2 },
+      client_gid: Uint8Array.from(ID),
+      sequence_number: 9n,
+    };
+    const goalInfo = (sec: number, nanosec: number) => ({
+      goal_id: { uuid: Uint8Array.from(ID) },
+      stamp: { sec, nanosec },
+    });
+
+    it.each([
+      {
+        typeName: "std_srvs/srv/Trigger_Event",
+        definitions: parseMessageDefinition(
+          [DELIMITER, "SRV: std_srvs/srv/Trigger", "---", "bool success"].join("\n"),
+          { ros2: true },
+        ),
+        // The empty request is serialized as a single placeholder byte
+        payload: [...EVENT_INFO, ...[0x01, 0x00, 0x00, 0x00, 0x00, PAD, PAD, PAD]],
+        payloadTail: [0x01, 0x00, 0x00, 0x00, 0x01],
+        expected: { info: EXPECTED_EVENT_INFO, request: [{}], response: [{ success: true }] },
+      },
+      {
+        typeName: "example_msgs/action/Fibonacci_SendGoal_Event",
+        definitions: parseMessageDefinition(FIBONACCI_SCHEMA, { ros2: true }),
+        payload: [...EVENT_INFO, ...[0x01, 0x00, 0x00, 0x00], ...ID, ...[0x07, 0x00, 0x00, 0x00]],
+        payloadTail: [0x00, 0x00, 0x00, 0x00],
+        expected: {
+          info: EXPECTED_EVENT_INFO,
+          request: [{ goal_id: { uuid: Uint8Array.from(ID) }, goal: { order: 7 } }],
+          response: [],
+        },
+      },
+      {
+        typeName: "example_msgs/action/Fibonacci_GetResult_Event",
+        definitions: parseMessageDefinition(FIBONACCI_SCHEMA, { ros2: true }),
+        payload: [...EVENT_INFO, ...[0x01, 0x00, 0x00, 0x00], ...ID],
+        payloadTail: [
+          ...[0x01, 0x00, 0x00, 0x00, 0x04, PAD, PAD, PAD, 0x02, 0x00, 0x00, 0x00],
+          ...[0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00],
+        ],
+        expected: {
+          info: EXPECTED_EVENT_INFO,
+          request: [{ goal_id: { uuid: Uint8Array.from(ID) } }],
+          response: [{ status: 4, result: { sequence: Int32Array.from([1, 2]) } }],
+        },
+      },
+      {
+        typeName: "example_msgs/action/Fibonacci_FeedbackMessage",
+        definitions: parseMessageDefinition(FIBONACCI_SCHEMA, { ros2: true }),
+        payload: [...ID, ...[0x02, 0x00, 0x00, 0x00, 0x0a, 0x00, 0x00, 0x00]],
+        payloadTail: [0x0b, 0x00, 0x00, 0x00],
+        expected: {
+          goal_id: { uuid: Uint8Array.from(ID) },
+          feedback: { partial_sequence: Int32Array.from([10, 11]) },
+        },
+      },
+      {
+        typeName: "action_msgs/msg/GoalStatusArray",
+        definitions: parseMessageDefinition(FIBONACCI_SCHEMA, { ros2: true }),
+        payload: [
+          0x01,
+          0x00,
+          0x00,
+          0x00,
+          ...ID,
+          ...[0x05, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00],
+        ],
+        payloadTail: [0x04],
+        expected: { status_list: [{ goal_info: goalInfo(5, 6), status: 4 }] },
+      },
+      {
+        typeName: "action_msgs/srv/CancelGoal_Event",
+        definitions: parseMessageDefinition(FIBONACCI_SCHEMA, { ros2: true }),
+        payload: [
+          ...EVENT_INFO,
+          ...[0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, PAD, PAD, PAD],
+        ],
+        payloadTail: [
+          ...[0x01, 0x00, 0x00, 0x00],
+          ...ID,
+          ...[0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00],
+        ],
+        expected: {
+          info: EXPECTED_EVENT_INFO,
+          request: [],
+          response: [{ return_code: 2, goals_canceling: [goalInfo(3, 4)] }],
+        },
+      },
+    ])("decodes $typeName", ({ typeName, definitions, payload, payloadTail, expected }) => {
+      const reader = new MessageReader(addRos2InterfaceTypes(typeName, definitions));
+      const buffer = Uint8Array.from([0x00, 0x01, 0x00, 0x00, ...payload, ...payloadTail]);
+      expect(reader.readMessage(buffer)).toEqual(expected);
       expect(reader.lastReadHadTrailingBytes()).toBe(false);
     });
   });
