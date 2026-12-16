@@ -36,8 +36,8 @@ export type SubscribeOpts = {
   md5sum?: string;
   tcpNoDelay?: boolean;
   /**
-   * Emit "rawHeader" and "rawMessage" events with the serialized header and messages. Messages
-   * are only decoded once a subscribe() call for the topic leaves `raw` unset or false.
+   * Emit the TCPROS header and serialized messages as "rawHeader" and "rawMessage" events,
+   * without decoding them. Defaults to false.
    */
   raw?: boolean;
 };
@@ -170,23 +170,16 @@ export class RosNode extends EventEmitter<RosNodeEvents> {
     // Check if we are already subscribed
     let subscription = this.subscriptions.get(topic);
     if (subscription != undefined) {
-      if (raw) {
-        subscription.enableRaw();
-      } else {
-        subscription.enableDecoding();
+      if (subscription.raw !== raw) {
+        throw new Error(
+          `Cannot subscribe to ${topic} with raw=${String(raw)}, it is already subscribed with raw=${String(subscription.raw)}`,
+        );
       }
       this._log?.debug?.(`reusing existing subscribtion to ${topic} (${dataType})`);
       return subscription;
     }
 
-    subscription = new Subscription({
-      name: topic,
-      md5sum,
-      dataType,
-      tcpNoDelay,
-      decode: !raw,
-      raw,
-    });
+    subscription = new Subscription({ name: topic, md5sum, dataType, tcpNoDelay, raw });
     this.subscriptions.set(topic, subscription);
 
     this._log?.debug?.(`subscribing to ${topic} (${dataType})`);
@@ -783,7 +776,7 @@ export class RosNode extends EventEmitter<RosNodeEvents> {
           ["tcp_nodelay", tcpNoDelay ? "1" : "0"],
         ]),
         this._log,
-        { decode: subscription.decoding(), raw: subscription.rawEnabled() },
+        { raw: subscription.raw },
       );
 
       if (!this.isSubscribedTo(topic)) {

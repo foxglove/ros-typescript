@@ -30,7 +30,6 @@ type SubscriptionOpts = {
   md5sum: string;
   dataType: string;
   tcpNoDelay: boolean;
-  decode?: boolean;
   raw?: boolean;
 };
 
@@ -41,9 +40,8 @@ export interface SubscriptionEvents {
     msgReader: MessageReader,
   ) => void;
   message: (msg: unknown, data: Uint8Array, publisher: PublisherLink) => void;
-  // Emitted once a subscribe() call for the topic has passed `raw: true`
+  // Emitted by raw subscriptions, instead of "header" and "message"
   rawHeader: (header: Map<string, string>, publisher: PublisherLink) => void;
-  // `data` is read-only: it is the same buffer that is deserialized after raw listeners return
   rawMessage: (data: Uint8Array, publisher: PublisherLink) => void;
   error: (err: Error) => void;
 }
@@ -53,52 +51,16 @@ export class Subscription extends EventEmitter<SubscriptionEvents> {
   readonly md5sum: string;
   readonly dataType: string;
   readonly tcpNoDelay: boolean;
-  private _decode: boolean;
-  private _raw: boolean;
+  readonly raw: boolean;
   private _publishers = new Map<number, PublisherLink>();
 
-  constructor({
-    name,
-    md5sum,
-    dataType,
-    tcpNoDelay,
-    decode = true,
-    raw = false,
-  }: SubscriptionOpts) {
+  constructor({ name, md5sum, dataType, tcpNoDelay, raw = false }: SubscriptionOpts) {
     super();
     this.name = name;
     this.md5sum = md5sum;
     this.dataType = dataType;
     this.tcpNoDelay = tcpNoDelay;
-    this._decode = decode;
-    this._raw = raw;
-  }
-
-  /** Whether messages are decoded and emitted as "header" and "message" events. */
-  decoding(): boolean {
-    return this._decode;
-  }
-
-  enableDecoding(): void {
-    if (this._decode) {
-      return;
-    }
-    this._decode = true;
-    for (const pub of this._publishers.values()) {
-      pub.connection.enableDecoding();
-    }
-  }
-
-  /** Whether "rawHeader" and "rawMessage" events are emitted. */
-  rawEnabled(): boolean {
-    return this._raw;
-  }
-
-  enableRaw(): void {
-    this._raw = true;
-    for (const pub of this._publishers.values()) {
-      pub.connection.enableRaw();
-    }
+    this.raw = raw;
   }
 
   close(): void {

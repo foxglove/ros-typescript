@@ -37,10 +37,6 @@ export interface Connection {
 
   messageReader(): MessageReader | undefined;
 
-  enableDecoding(): void;
-
-  enableRaw(): void;
-
   close(): void;
 
   getTransportInfo(): string;

@@ -40,21 +40,12 @@ describe("RosNode", () => {
 
     await nodeA.start();
 
-    const subscription = nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool" });
     const received = new Promise<[unknown, Uint8Array, PublisherLink]>((r) => {
-      subscription.on("message", (msg, data, pub) => {
-        r([msg, data, pub]);
-      });
-    });
-
-    // A raw subscriber shares the decoded subscription without turning decoding off
-    const rawSubscription = nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool", raw: true });
-    expect(rawSubscription).toBe(subscription);
-    expect(subscription.decoding()).toBe(true);
-    const receivedRaw = new Promise<Uint8Array>((r) => {
-      rawSubscription.on("rawMessage", (data) => {
-        r(data);
-      });
+      nodeA
+        .subscribe({ topic: "/a", dataType: "std_msgs/Bool" })
+        .on("message", (msg, data, pub) => {
+          r([msg, data, pub]);
+        });
     });
 
     await nodeB.start();
@@ -69,7 +60,6 @@ describe("RosNode", () => {
     const [msg, data, pub] = await received;
     expect((msg as { data: boolean }).data).toEqual(true);
     expect(data).toHaveLength(1);
-    expect(Array.from(await receivedRaw)).toEqual([1]);
     expect(pub.connection.connected()).toEqual(true);
     expect(pub.connection.getTransportInfo().startsWith("TCPROS connection on port ")).toBe(true);
     expect(pub.connection.stats().bytesReceived).toEqual(143);
@@ -104,7 +94,7 @@ describe("RosNode", () => {
     expect(errB).toBeUndefined();
   });
 
-  it("Enables decoding when a decoded subscriber joins a raw subscription", async () => {
+  it("Subscribes in raw mode without decoding messages", async () => {
     const rosMaster = new RosMaster(new HttpServerNodejs());
     await rosMaster.start("localhost");
     const errors: Error[] = [];
@@ -126,20 +116,25 @@ describe("RosNode", () => {
     const nodeB = await makeNode("/nodeB", 2);
 
     const subscription = nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool", raw: true });
-    const rawHeaders: Map<string, string>[] = [];
-    const rawMessages: number[][] = [];
-    const messages: unknown[] = [];
-    const onHeader = jest.fn();
-    subscription.on("rawHeader", (header) => rawHeaders.push(header));
-    subscription.on("rawMessage", (data) => rawMessages.push(Array.from(data)));
-    subscription.on("message", (msg) => messages.push(msg));
-    subscription.on("header", onHeader);
+    expect(subscription.raw).toBe(true);
+    expect(nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool", raw: true })).toBe(
+      subscription,
+    );
+    expect(() => nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool" })).toThrow(
+      "Cannot subscribe to /a with raw=false, it is already subscribed with raw=true",
+    );
 
-    const waitForRawMessages = async (count: number) => {
-      for (let i = 0; i < 200 && rawMessages.length < count; i++) {
-        await new Promise((r) => setTimeout(r, 5));
-      }
-    };
+    const onHeader = jest.fn();
+    const onMessage = jest.fn();
+    subscription.on("header", onHeader);
+    subscription.on("message", onMessage);
+    const rawHeaders: Map<string, string>[] = [];
+    subscription.on("rawHeader", (header) => rawHeaders.push(header));
+    const received = new Promise<[Uint8Array, PublisherLink]>((r) => {
+      subscription.on("rawMessage", (data, pub) => {
+        r([data, pub]);
+      });
+    });
 
     await nodeB.advertise({
       topic: "/a",
@@ -148,18 +143,14 @@ describe("RosNode", () => {
       latching: true,
     });
     await nodeB.publish("/a", { data: true });
-    await waitForRawMessages(1);
+
+    const [data, pub] = await received;
+    expect(Array.from(data)).toEqual([1]);
+    expect(rawHeaders).toHaveLength(1);
     expect(rawHeaders[0]?.get("message_definition")).toEqual("bool data");
-    expect(messages).toEqual([]);
-
-    expect(nodeA.subscribe({ topic: "/a", dataType: "std_msgs/Bool" })).toBe(subscription);
-    expect(subscription.decoding()).toBe(true);
-    await nodeB.publish("/a", { data: false });
-    await waitForRawMessages(2);
-
-    expect(rawMessages).toEqual([[1], [0]]);
-    expect(messages).toEqual([{ data: false }]);
+    expect(pub.connection.messageReader()).toBeUndefined();
     expect(onHeader).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
 
     nodeB.shutdown();
     nodeA.shutdown();

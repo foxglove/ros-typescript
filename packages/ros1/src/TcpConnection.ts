@@ -17,15 +17,15 @@ export interface TcpConnectionEvents {
   ) => void;
   message: (msg: unknown, msgData: Uint8Array) => void;
   rawHeader: (header: Map<string, string>) => void;
-  // `msgData` is read-only: it is the same buffer that is deserialized after raw listeners return
   rawMessage: (msgData: Uint8Array) => void;
   error: (err: Error) => void;
 }
 
 export type TcpConnectionOpts = {
-  /** Whether to deserialize messages and emit "header" and "message" events (default true). */
-  decode?: boolean;
-  /** Whether to emit "rawHeader" and "rawMessage" events (default false). */
+  /**
+   * Emit the TCPROS header and serialized messages as "rawHeader" and "rawMessage" events,
+   * instead of decoding them into "header" and "message" events. Defaults to false.
+   */
   raw?: boolean;
 };
 
@@ -37,6 +37,7 @@ export type TcpConnectionOpts = {
 // implemented in `RosTcpMessageStream`.
 export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements Connection {
   retries = 0;
+  readonly raw: boolean;
 
   private _socket: TcpSocket;
   private _address: string;
@@ -57,8 +58,6 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
   private _transformer = new RosTcpMessageStream();
   private _msgDefinition: MessageDefinition[] = [];
   private _msgReader: MessageReader | undefined;
-  private _decode: boolean;
-  private _raw: boolean;
   private _log?: LoggerService;
 
   constructor(
@@ -70,8 +69,7 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
     opts: TcpConnectionOpts = {},
   ) {
     super();
-    this._decode = opts.decode ?? true;
-    this._raw = opts.raw ?? false;
+    this.raw = opts.raw ?? false;
     this._socket = socket;
     this._address = address;
     this._port = port;
@@ -141,24 +139,6 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
 
   messageReader(): MessageReader | undefined {
     return this._msgReader;
-  }
-
-  // Decodes messages received from now on. If the header already arrived, no "header" event is
-  // emitted for it
-  enableDecoding(): void {
-    if (this._decode) {
-      return;
-    }
-    this._decode = true;
-    if (!this._readingHeader) {
-      this._initDecoding();
-    }
-  }
-
-  // Emits raw events for messages received from now on. If the header already arrived, no
-  // "rawHeader" event is emitted for it
-  enableRaw(): void {
-    this._raw = true;
   }
 
   close(): void {
@@ -293,55 +273,50 @@ export class TcpConnection extends EventEmitter<TcpConnectionEvents> implements 
       this._readingHeader = false;
 
       this._header = TcpConnection.ParseHeader(msgData);
-      if (this._raw) {
-        this._emitErrors(() => this.emit("rawHeader", this._header));
-      }
-
-      if (this._decode) {
-        const msgReader = this._initDecoding();
-        if (msgReader != undefined) {
-          this.emit("header", this._header, this._msgDefinition, msgReader);
+      if (this.raw) {
+        try {
+          this.emit("rawHeader", this._header);
+        } catch (err) {
+          this._emitError(err);
         }
+        return;
       }
+      try {
+        this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
+        this._msgReader = new MessageReader(this._msgDefinition);
+      } catch (unk) {
+        // Report the failure without closing the connection. The stream itself is intact, and
+        // reconnecting would not help since the publisher would send the same definition again.
+        // Without a MessageReader, received messages are counted but not decoded
+        const err = unk instanceof Error ? unk : new Error(String(unk));
+        this._log?.warn?.(`${this.toString()} cannot decode messages: ${err}`);
+        this.emit("error", err);
+        return;
+      }
+      this.emit("header", this._header, this._msgDefinition, this._msgReader);
     } else {
       this._stats.messagesReceived++;
 
-      if (this._raw) {
-        this._emitErrors(() => this.emit("rawMessage", msgData));
-      }
-
-      const msgReader = this._msgReader;
-      if (msgReader != undefined) {
-        this._emitErrors(() => this.emit("message", msgReader.readMessage(msgData), msgData));
+      if (this.raw) {
+        try {
+          this.emit("rawMessage", msgData);
+        } catch (err) {
+          this._emitError(err);
+        }
+      } else if (this._msgReader != null) {
+        try {
+          this.emit("message", this._msgReader.readMessage(msgData), msgData);
+        } catch (err) {
+          this._emitError(err);
+        }
       }
     }
   };
 
-  // Parses the message definition and creates a MessageReader. A definition that can't be parsed
-  // is reported as an "error" without closing the connection: the stream itself is intact, and the
-  // publisher would send the same definition again after a reconnect. Messages are then counted
-  // but not decoded
-  private _initDecoding(): MessageReader | undefined {
-    try {
-      this._msgDefinition = parseMessageDefinition(this._header.get("message_definition") ?? "");
-      this._msgReader = new MessageReader(this._msgDefinition);
-      return this._msgReader;
-    } catch (unk) {
-      const err = unk instanceof Error ? unk : new Error(String(unk));
-      this._log?.warn?.(`${this.toString()} cannot decode messages: ${err}`);
-      this.emit("error", err);
-      return undefined;
-    }
-  }
-
-  // Reports an exception from `fn` as an "error" event. Letting it reach _handleData() would close
-  // the connection as if the stream were corrupt. Not logged, since this can happen per message
-  private _emitErrors(fn: () => void): void {
-    try {
-      fn();
-    } catch (unk) {
-      this.emit("error", unk instanceof Error ? unk : new Error(String(unk)));
-    }
+  // Reports an exception thrown while handling a message, by decoding or by a listener. Letting it
+  // reach _handleData() would close the connection as if the stream were corrupt
+  private _emitError(unk: unknown): void {
+    this.emit("error", unk instanceof Error ? unk : new Error(String(unk)));
   }
 
   static Uri(address: string, port: number): string {
