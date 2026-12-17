@@ -43,8 +43,11 @@ describe("MessageReader", () => {
     try {
       const parsers = createParsers({ definitions, topLevelReaderKey: "root" });
       const Root = parsers.get("root")!;
+      const Value = parsers.get("test/Value")!;
       const reader = new StandardTypeReader(new Uint8Array([1, 2, 0, 0, 0, 7, 9, 11]));
-      expect(new Root(reader)).toEqual({ first: 1, values: [{ data: 7 }, { data: 9 }], last: 11 });
+      const message = new Root(reader);
+      expect(message).toEqual({ first: 1, values: [{ data: 7 }, { data: 9 }], last: 11 });
+      expect(message).toMatchObject({ values: [expect.any(Value), expect.any(Value)] });
       expect(readByte).toHaveBeenCalledTimes(4);
       for (const context of readByte.mock.contexts) {
         expect(context).toBe(reader);

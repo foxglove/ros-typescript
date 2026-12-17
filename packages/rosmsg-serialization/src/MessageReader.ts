@@ -175,18 +175,13 @@ type FieldElement = Primitive | RecordDecodingPlan;
 
 type Field = {
   name: string;
-  element: FieldElement;
-  isArray: false;
+  type: FieldElement;
 };
 
 type FieldArray = {
   name: string;
-  element: FieldElement;
-  isArray: true;
-  /** Fixed element count, or undefined when the count precedes the array on the wire. */
-  length: number | undefined;
-  typedArray: TypedArrayConstructor | undefined;
-};
+  elementCount: number | "uint32Prefix";
+} & ({ element: FieldElement } | { typedArrayConstructor: TypedArrayConstructor });
 
 const typedArrayConstructors = new Map<string, TypedArrayConstructor>([
   ["int8", Int8Array],
@@ -210,9 +205,10 @@ class RecordDecoder {
 
   readRecord(record: MessageRecord, plan: RecordDecodingPlan): void {
     for (const field of plan.fields) {
-      record[field.name] = field.isArray
-        ? this.#createArrayFromBuffer(field)
-        : this.#readElement(field.element);
+      record[field.name] =
+        "elementCount" in field
+          ? this.#createArrayFromBuffer(field)
+          : this.#readElement(field.type);
     }
     if (plan.freeze) {
       Object.freeze(record);
@@ -220,12 +216,13 @@ class RecordDecoder {
   }
 
   #createArrayFromBuffer(field: FieldArray): TypedArray | unknown[] {
-    if (field.typedArray != undefined) {
-      return this.#reader.typedArray(field.length, field.typedArray);
+    const count =
+      field.elementCount === "uint32Prefix" ? this.#reader.uint32() : field.elementCount;
+    if ("typedArrayConstructor" in field) {
+      return this.#reader.typedArray(count, field.typedArrayConstructor);
     }
-    const length = field.length ?? this.#reader.uint32();
-    const values = new Array<unknown>(length);
-    for (let index = 0; index < length; index++) {
+    const values = new Array<unknown>(count);
+    for (let index = 0; index < count; index++) {
       values[index] = this.#readElement(field.element);
     }
     return values;
@@ -235,6 +232,7 @@ class RecordDecoder {
     if (typeof element === "string") {
       return this.#reader[element]();
     }
+    // Preserve instanceof checks without running the parser constructor, which creates a new decoder.
     const nested = Object.create(element.Parser.prototype) as MessageRecord;
     this.readRecord(nested, element);
     return nested;
@@ -279,16 +277,18 @@ export const createParsers = ({
           ? plans.get(resolveMessageDefinition(definitions, field.type))!
           : (field.type as Primitive);
       if (field.isArray !== true) {
-        fields.push({ name: field.name, element, isArray: false });
+        fields.push({ name: field.name, type: element });
         continue;
       }
-      fields.push({
-        name: field.name,
-        element,
-        isArray: true,
-        length: field.arrayLength,
-        typedArray: typeof element === "string" ? typedArrayConstructors.get(element) : undefined,
-      });
+      const elementCount = field.arrayLength ?? "uint32Prefix";
+      if (typeof element === "string") {
+        const typedArrayConstructor = typedArrayConstructors.get(element);
+        if (typedArrayConstructor != undefined) {
+          fields.push({ name: field.name, elementCount, typedArrayConstructor });
+          continue;
+        }
+      }
+      fields.push({ name: field.name, elementCount, element });
     }
   }
   const builtReaders = new Map<string, RecordConstructor>([
