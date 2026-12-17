@@ -21,6 +21,20 @@ const getStringBuffer = (str: string) => {
 };
 
 describe("MessageReader", () => {
+  it("reads the same primitive as a scalar, a fixed array, and a variable array", () => {
+    const reader = new MessageReader(
+      parseMessageDefinition("uint8 first\nuint8[2] pair\nuint8[] rest\nuint8 last"),
+    );
+    const buffer = new Uint8Array([1, 2, 3, 2, 0, 0, 0, 4, 5, 6]);
+    expect(reader.readMessage(buffer)).toEqual({
+      first: 1,
+      pair: new Uint8Array([2, 3]),
+      rest: new Uint8Array([4, 5]),
+      last: 6,
+    });
+    expect(reader.lastReadByteLength()).toBe(buffer.byteLength);
+  });
+
   it("shares one reader and position across nested fields", () => {
     const definitions = parseMessageDefinition(
       "uint8 first\ntest/Value[] values\nuint8 last\n===\nMSG: test/Value\nuint8 data",

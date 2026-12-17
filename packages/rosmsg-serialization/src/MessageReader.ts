@@ -163,11 +163,27 @@ type RecordConstructor = {
   prototype: MessageRecord;
 };
 type Primitive = Exclude<keyof StandardTypeReader, "buffer" | "view" | "offset" | "typedArray">;
-type RecordType = { fields: Field[]; Parser: RecordConstructor; freeze: boolean };
+
+/** The constructor and wire-order fields used to decode one ROS message definition. */
+type RecordDecodingPlan = {
+  fields: (Field | FieldArray)[];
+  Parser: RecordConstructor;
+  freeze: boolean;
+};
+
+type FieldElement = Primitive | RecordDecodingPlan;
+
 type Field = {
   name: string;
-  element: Primitive | RecordType;
-  isArray: boolean;
+  element: FieldElement;
+  isArray: false;
+};
+
+type FieldArray = {
+  name: string;
+  element: FieldElement;
+  isArray: true;
+  /** Fixed element count, or undefined when the count precedes the array on the wire. */
   length: number | undefined;
   typedArray: TypedArrayConstructor | undefined;
 };
@@ -192,19 +208,18 @@ class RecordDecoder {
     this.#reader = reader;
   }
 
-  readRecord(record: MessageRecord, type: RecordType): void {
-    for (const field of type.fields) {
-      record[field.name] = this.#readField(field);
+  readRecord(record: MessageRecord, plan: RecordDecodingPlan): void {
+    for (const field of plan.fields) {
+      record[field.name] = field.isArray
+        ? this.#readArray(field)
+        : this.#readElement(field.element);
     }
-    if (type.freeze) {
+    if (plan.freeze) {
       Object.freeze(record);
     }
   }
 
-  #readField(field: Field): unknown {
-    if (!field.isArray) {
-      return this.#readElement(field.element);
-    }
+  #readArray(field: FieldArray): unknown {
     if (field.typedArray != undefined) {
       return this.#reader.typedArray(field.length, field.typedArray);
     }
@@ -216,7 +231,7 @@ class RecordDecoder {
     return values;
   }
 
-  #readElement(element: Primitive | RecordType): unknown {
+  #readElement(element: FieldElement): unknown {
     if (typeof element === "string") {
       return this.#reader[element]();
     }
@@ -240,42 +255,46 @@ export const createParsers = ({
   }
   validateMessageDefinitionsForCodegen(definitions);
   const rootType = definitions.find((type) => type.name == undefined) ?? definitions[0]!;
-  const types = new Map<MessageDefinition, RecordType>();
+  const plans = new Map<MessageDefinition, RecordDecodingPlan>();
   const freeze = options.freeze === true;
   for (const type of definitions) {
     function Parser(this: MessageRecord, reader: StandardTypeReader): void {
-      new RecordDecoder(reader).readRecord(this, recordType);
+      new RecordDecoder(reader).readRecord(this, plan);
     }
-    const recordType: RecordType = {
+    const plan: RecordDecodingPlan = {
       fields: [],
       Parser: Parser as typeof Parser & RecordConstructor,
       freeze,
     };
-    types.set(type, recordType);
+    plans.set(type, plan);
   }
   for (const type of definitions) {
-    const { fields } = types.get(type)!;
+    const { fields } = plans.get(type)!;
     for (const field of type.definitions) {
       if (field.isConstant === true) {
         continue;
       }
       const element =
         field.isComplex === true
-          ? types.get(resolveMessageDefinition(definitions, field.type))!
+          ? plans.get(resolveMessageDefinition(definitions, field.type))!
           : (field.type as Primitive);
+      if (field.isArray !== true) {
+        fields.push({ name: field.name, element, isArray: false });
+        continue;
+      }
       fields.push({
         name: field.name,
         element,
-        isArray: field.isArray === true,
+        isArray: true,
         length: field.arrayLength,
         typedArray: typeof element === "string" ? typedArrayConstructors.get(element) : undefined,
       });
     }
   }
   const builtReaders = new Map<string, RecordConstructor>([
-    [topLevelReaderKey, types.get(rootType)!.Parser],
+    [topLevelReaderKey, plans.get(rootType)!.Parser],
   ]);
-  for (const [type, { Parser }] of types) {
+  for (const [type, { Parser }] of plans) {
     if (type.name != undefined) {
       builtReaders.set(type.name, Parser);
     }
