@@ -211,7 +211,7 @@ class RecordDecoder {
   readRecord(record: MessageRecord, plan: RecordDecodingPlan): void {
     for (const field of plan.fields) {
       record[field.name] = field.isArray
-        ? this.#readArray(field)
+        ? this.#createArrayFromBuffer(field)
         : this.#readElement(field.element);
     }
     if (plan.freeze) {
@@ -219,7 +219,7 @@ class RecordDecoder {
     }
   }
 
-  #readArray(field: FieldArray): unknown {
+  #createArrayFromBuffer(field: FieldArray): TypedArray | unknown[] {
     if (field.typedArray != undefined) {
       return this.#reader.typedArray(field.length, field.typedArray);
     }
