@@ -37,7 +37,7 @@ describe("MessageReader", () => {
 
   it("shares one reader and position across nested fields", () => {
     const definitions = parseMessageDefinition(
-      "uint8 first\ntest/Value[] values\nuint8 last\n===\nMSG: test/Value\nuint8 data",
+      "test/Value first\ntest/Value[] values\nuint8 last\n===\nMSG: test/Value\nuint8 data",
     );
     const readByte = jest.spyOn(StandardTypeReader.prototype, "uint8");
     try {
@@ -46,7 +46,8 @@ describe("MessageReader", () => {
       const Value = parsers.get("test/Value")!;
       const reader = new StandardTypeReader(new Uint8Array([1, 2, 0, 0, 0, 7, 9, 11]));
       const message = new Root(reader);
-      expect(message).toEqual({ first: 1, values: [{ data: 7 }, { data: 9 }], last: 11 });
+      expect(message).toEqual({ first: { data: 1 }, values: [{ data: 7 }, { data: 9 }], last: 11 });
+      expect(message).toHaveProperty("first", expect.any(Value));
       expect(message).toMatchObject({ values: [expect.any(Value), expect.any(Value)] });
       expect(readByte).toHaveBeenCalledTimes(4);
       for (const context of readByte.mock.contexts) {

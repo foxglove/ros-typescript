@@ -158,20 +158,16 @@ export class StandardTypeReader {
 }
 
 type MessageRecord = Record<string, unknown>;
-type RecordConstructor = {
-  new (reader: StandardTypeReader): MessageRecord;
-  prototype: MessageRecord;
-};
+type RecordConstructor = new (reader: StandardTypeReader) => MessageRecord;
 type Primitive = Exclude<keyof StandardTypeReader, "buffer" | "view" | "offset" | "typedArray">;
 
 /** The constructor and wire-order fields used to decode one ROS message definition. */
 type RecordDecodingPlan = {
   fields: (Field | FieldArray)[];
   Parser: RecordConstructor;
-  freeze: boolean;
 };
 
-type FieldElement = Primitive | RecordDecodingPlan;
+type FieldElement = Primitive | RecordConstructor;
 
 type Field = {
   name: string;
@@ -196,47 +192,21 @@ const typedArrayConstructors = new Map<string, TypedArrayConstructor>([
   ["float64", Float64Array],
 ]);
 
-class RecordDecoder {
-  readonly #reader: StandardTypeReader;
-
-  constructor(reader: StandardTypeReader) {
-    this.#reader = reader;
+function createArrayFromBuffer(
+  reader: StandardTypeReader,
+  field: FieldArray,
+): TypedArray | unknown[] {
+  const count = field.elementCount === "uint32Prefix" ? reader.uint32() : field.elementCount;
+  if ("typedArrayConstructor" in field) {
+    return reader.typedArray(count, field.typedArrayConstructor);
   }
 
-  readRecord(record: MessageRecord, plan: RecordDecodingPlan): void {
-    for (const field of plan.fields) {
-      record[field.name] =
-        "elementCount" in field
-          ? this.#createArrayFromBuffer(field)
-          : this.#readElement(field.type);
-    }
-    if (plan.freeze) {
-      Object.freeze(record);
-    }
+  const { element } = field;
+  const values = new Array<unknown>(count);
+  for (let index = 0; index < count; index++) {
+    values[index] = typeof element === "string" ? reader[element]() : new element(reader);
   }
-
-  #createArrayFromBuffer(field: FieldArray): TypedArray | unknown[] {
-    const count =
-      field.elementCount === "uint32Prefix" ? this.#reader.uint32() : field.elementCount;
-    if ("typedArrayConstructor" in field) {
-      return this.#reader.typedArray(count, field.typedArrayConstructor);
-    }
-    const values = new Array<unknown>(count);
-    for (let index = 0; index < count; index++) {
-      values[index] = this.#readElement(field.element);
-    }
-    return values;
-  }
-
-  #readElement(element: FieldElement): unknown {
-    if (typeof element === "string") {
-      return this.#reader[element]();
-    }
-    // Preserve instanceof checks without running the parser constructor, which creates a new decoder.
-    const nested = Object.create(element.Parser.prototype) as MessageRecord;
-    this.readRecord(nested, element);
-    return nested;
-  }
+  return values;
 }
 
 export const createParsers = ({
@@ -256,15 +226,22 @@ export const createParsers = ({
   const plans = new Map<MessageDefinition, RecordDecodingPlan>();
   const freeze = options.freeze === true;
   for (const type of definitions) {
+    const fields: (Field | FieldArray)[] = [];
     function Parser(this: MessageRecord, reader: StandardTypeReader): void {
-      new RecordDecoder(reader).readRecord(this, plan);
+      for (const field of fields) {
+        if ("elementCount" in field) {
+          this[field.name] = createArrayFromBuffer(reader, field);
+        } else if (typeof field.type === "string") {
+          this[field.name] = reader[field.type]();
+        } else {
+          this[field.name] = new field.type(reader);
+        }
+      }
+      if (freeze) {
+        Object.freeze(this);
+      }
     }
-    const plan: RecordDecodingPlan = {
-      fields: [],
-      Parser: Parser as typeof Parser & RecordConstructor,
-      freeze,
-    };
-    plans.set(type, plan);
+    plans.set(type, { fields, Parser: Parser as typeof Parser & RecordConstructor });
   }
   for (const type of definitions) {
     const { fields } = plans.get(type)!;
@@ -274,7 +251,7 @@ export const createParsers = ({
       }
       const element =
         field.isComplex === true
-          ? plans.get(resolveMessageDefinition(definitions, field.type))!
+          ? plans.get(resolveMessageDefinition(definitions, field.type))!.Parser
           : (field.type as Primitive);
       if (field.isArray !== true) {
         fields.push({ name: field.name, type: element });
