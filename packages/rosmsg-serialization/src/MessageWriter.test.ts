@@ -61,6 +61,22 @@ function writeDoubleLE(data: Uint8Array, value: number, offset: number): void {
 }
 
 describe("MessageWriter", () => {
+  it("sizes and writes nested messages without calling eval", () => {
+    const definitions = parseMessageDefinition(
+      "pkg/Item[] items\n===\nMSG: pkg/Item\nuint16 value",
+    );
+    const message = { items: [{ value: 513 }] };
+    const evalSpy = jest.spyOn(globalThis, "eval");
+    try {
+      const writer = new MessageWriter(definitions);
+      expect(writer.calculateByteSize(message)).toBe(6);
+      expect(writer.writeMessage(message)).toEqual(new Uint8Array([1, 0, 0, 0, 1, 2]));
+      expect(evalSpy).not.toHaveBeenCalled();
+    } finally {
+      evalSpy.mockRestore();
+    }
+  });
+
   it.each(["prototype", "constructor", "class", "let", "eval", "arguments", "Type0"])(
     "writes a complex type named %s without using it as an identifier",
     (name) => {
