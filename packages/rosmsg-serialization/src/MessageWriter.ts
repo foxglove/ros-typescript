@@ -196,6 +196,12 @@ type WriterAndSizeCalculator = {
   byteSizeCalculator: (message: unknown) => number;
 };
 
+function compile(source: string): unknown {
+  // eslint-disable-next-line no-new-func, @typescript-eslint/no-implied-eval
+  const factory = new Function(`"use strict";\n${source}`) as () => unknown;
+  return factory();
+}
+
 function createWriterAndSizeCalculator(types: MessageDefinition[]): WriterAndSizeCalculator {
   if (types.length === 0) {
     throw new Error(`no types given`);
@@ -287,15 +293,13 @@ function createWriterAndSizeCalculator(types: MessageDefinition[]): WriterAndSiz
   let write: (writer: StandardTypeWriter, message: unknown) => Uint8Array;
   let calculateSize: (offsetCalculator: StandardTypeOffsetCalculator, message: unknown) => number;
   try {
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval, no-new-func, @typescript-eslint/no-unsafe-call
-    write = new Function(`"use strict";\n${writerJs}`)() as typeof write;
+    write = compile(writerJs) as typeof write;
   } catch (e) {
     console.error("error building writer:", writerJs);
     throw e;
   }
   try {
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval, no-new-func, @typescript-eslint/no-unsafe-call
-    calculateSize = new Function(`"use strict";\n${calculateSizeJs}`)() as typeof calculateSize;
+    calculateSize = compile(calculateSizeJs) as typeof calculateSize;
   } catch (e) {
     console.error("error building size calculator:", calculateSizeJs);
     throw e;
