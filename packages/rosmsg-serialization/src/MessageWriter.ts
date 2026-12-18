@@ -9,6 +9,7 @@
 
 import { MessageDefinition } from "@foxglove/message-definition";
 
+import { fixedSizeTypes, FixedSizeTypes } from "./BuiltinDeserialize";
 import { resolveMessageDefinition } from "./resolveMessageDefinition";
 import { stringLengthUtf8 } from "./stringLengthUtf8";
 import { validateMessageDefinitionsForCodegen } from "./validateMessageDefinitions";
@@ -212,7 +213,29 @@ const primitiveWriters = new Map<string, ValueWriter>([
   ["duration", (target, value) => target.duration(value as Time)],
 ]);
 
-type ArrayWriter = (target: WriteTarget, values: ArrayLike<unknown>, length: number) => void;
+type ArrayWriter = (target: StandardTypeWriter, values: ArrayLike<unknown>, length: number) => void;
+
+function writeByteArray(
+  target: StandardTypeWriter,
+  values: ArrayLike<unknown>,
+  length: number,
+): void {
+  // Keep sequential writes for overlapping views and mismatched fixed-length arrays.
+  if (
+    (values instanceof Uint8Array || values instanceof Int8Array) &&
+    values.length === length &&
+    values.buffer !== target.data.buffer &&
+    length <= target.data.length - target.offsetCalculator.offset
+  ) {
+    target.data.set(values, target.offsetCalculator.offset);
+    target.offsetCalculator.offset += length;
+    return;
+  }
+  // Signed and unsigned 8-bit integers have the same low byte.
+  for (let index = 0; index < length; index++) {
+    target.uint8(values[index] as number);
+  }
+}
 
 const primitiveArrayWriters = new Map<string, ArrayWriter>([
   [
@@ -223,22 +246,8 @@ const primitiveArrayWriters = new Map<string, ArrayWriter>([
       }
     },
   ],
-  [
-    "int8",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.int8(values[index] as number);
-      }
-    },
-  ],
-  [
-    "uint8",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.uint8(values[index] as number);
-      }
-    },
-  ],
+  ["int8", writeByteArray],
+  ["uint8", writeByteArray],
   [
     "int16",
     (target, values, length) => {
@@ -355,20 +364,23 @@ function createWriterAndSizeCalculator(types: MessageDefinition[]): WriterAndSiz
       }
       if (field.isArray === true) {
         const fixedLength = field.arrayLength;
-        const writeArray =
-          field.isComplex === true ? undefined : primitiveArrayWriters.get(field.type);
+        const elementSize =
+          field.isComplex === true ? undefined : fixedSizeTypes.get(field.type as FixedSizeTypes);
+        const writeArray = primitiveArrayWriters.get(field.type);
         fields.push((target, message) => {
           const values = message[name] as ArrayLike<unknown>;
           const length = fixedLength ?? values.length;
           if (fixedLength == undefined) {
             target.uint32(length);
           }
-          if (writeArray != undefined) {
-            writeArray(target, values, length);
-          } else {
+          if (elementSize == undefined || writeArray == undefined) {
             for (let index = 0; index < length; index++) {
               writeValue(target, values[index]);
             }
+          } else if (target instanceof StandardTypeOffsetCalculator) {
+            target.offset += length * elementSize;
+          } else {
+            writeArray(target, values, length);
           }
         });
       } else {

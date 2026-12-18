@@ -282,6 +282,27 @@ describe("MessageWriter", () => {
   });
 
   describe("array", () => {
+    it("sizes fixed-width elements without reading them", () => {
+      const writer = new MessageWriter(parseMessageDefinition("float64[] values\nuint16[3] ids"));
+      const values = {
+        length: 2,
+        get 0(): never {
+          throw new Error("Unexpected element access");
+        },
+      };
+      expect(writer.calculateByteSize({ values, ids: [1, 2, 3] })).toBe(4 + 2 * 8 + 3 * 2);
+    });
+
+    it("sizes arrays of complex types named like primitives by their fields", () => {
+      const writer = new MessageWriter([
+        { definitions: [{ name: "items", type: "uint8", isArray: true, isComplex: true }] },
+        { name: "uint8", definitions: [{ name: "value", type: "uint16" }] },
+      ]);
+      const message = { items: [{ value: 513 }] };
+      expect(writer.calculateByteSize(message)).toBe(6);
+      expect(writer.writeMessage(message)).toEqual(new Uint8Array([1, 0, 0, 0, 1, 2]));
+    });
+
     it("writes variable length string array", () => {
       const writer = new MessageWriter(parseMessageDefinition("string[] names"));
       const buff = concat([
@@ -331,6 +352,39 @@ describe("MessageWriter", () => {
     });
 
     describe("typed arrays", () => {
+      it("copies byte views at the current offset and preserves the output bounds", () => {
+        const writer = new MessageWriter(parseMessageDefinition("uint8[] values\nuint16 after"));
+        const values = Uint8Array.of(0, 1, 2, 255, 0).subarray(1, -1);
+        const backing = new Uint8Array(11).fill(99);
+        const output = backing.subarray(1, -1);
+        writer.writeMessage({ values, after: 1027 }, output);
+        expect(backing).toEqual(new Uint8Array([99, 3, 0, 0, 0, 1, 2, 255, 3, 4, 99]));
+      });
+
+      it("writes signed bytes up to the output boundary before throwing", () => {
+        const writer = new MessageWriter(parseMessageDefinition("int8[3] values"));
+        const message = { values: Int8Array.of(-128, -1, 127) };
+        expect(writer.writeMessage(message)).toEqual(new Uint8Array([128, 255, 127]));
+
+        const backing = new Uint8Array(4).fill(99);
+        expect(() => writer.writeMessage(message, backing.subarray(1, 3))).toThrow(RangeError);
+        expect(backing).toEqual(new Uint8Array([99, 128, 255, 99]));
+      });
+
+      it("uses the declared length for short and long byte arrays", () => {
+        const writer = new MessageWriter(parseMessageDefinition("uint8[2] values\nuint8 after"));
+        for (const values of [Uint8Array.of(1), Uint8Array.of(1, 0, 3)]) {
+          expect(writer.writeMessage({ values, after: 4 })).toEqual(new Uint8Array([1, 0, 4]));
+        }
+      });
+
+      it("preserves sequential writes when the input and output overlap", () => {
+        const writer = new MessageWriter(parseMessageDefinition("uint8[3] values"));
+        const data = Uint8Array.of(1, 2, 3, 4);
+        writer.writeMessage({ values: data.subarray(0, 3) }, data.subarray(1));
+        expect(data).toEqual(new Uint8Array([1, 1, 1, 1]));
+      });
+
       it("writes a uint8[]", () => {
         const writer = new MessageWriter(parseMessageDefinition("uint8[] values\nuint8 after"));
         const message = { values: Uint8Array.from([1, 2, 3]), after: 4 };
