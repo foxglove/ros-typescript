@@ -237,98 +237,68 @@ function writeByteArray(
   }
 }
 
-const primitiveArrayWriters = new Map<string, ArrayWriter>([
-  [
-    "bool",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.bool(values[index] as boolean);
-      }
-    },
-  ],
-  ["int8", writeByteArray],
-  ["uint8", writeByteArray],
-  [
-    "int16",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.int16(values[index] as number);
-      }
-    },
-  ],
-  [
-    "uint16",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.uint16(values[index] as number);
-      }
-    },
-  ],
-  [
-    "int32",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.int32(values[index] as number);
-      }
-    },
-  ],
-  [
-    "uint32",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.uint32(values[index] as number);
-      }
-    },
-  ],
-  [
-    "int64",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.int64(values[index] as bigint | number);
-      }
-    },
-  ],
-  [
-    "uint64",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.uint64(values[index] as bigint | number);
-      }
-    },
-  ],
-  [
-    "float32",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.float32(values[index] as number);
-      }
-    },
-  ],
-  [
-    "float64",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.float64(values[index] as number);
-      }
-    },
-  ],
-  [
-    "time",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.time(values[index] as Time);
-      }
-    },
-  ],
-  [
-    "duration",
-    (target, values, length) => {
-      for (let index = 0; index < length; index++) {
-        target.duration(values[index] as Time);
-      }
-    },
-  ],
-]);
+// Keep primitive loops separate. V8 slows down when the same call site
+// handles arrays of several different types.
+function createArrayWriter(type: FixedSizeTypes): ArrayWriter {
+  if (type === "uint8" || type === "int8") {
+    return writeByteArray;
+  }
+  return (target, values, length) => {
+    switch (type) {
+      case "bool":
+        for (let i = 0; i < length; i++) {
+          target.bool(values[i] as boolean);
+        }
+        return;
+      case "int16":
+        for (let i = 0; i < length; i++) {
+          target.int16(values[i] as number);
+        }
+        return;
+      case "uint16":
+        for (let i = 0; i < length; i++) {
+          target.uint16(values[i] as number);
+        }
+        return;
+      case "int32":
+        for (let i = 0; i < length; i++) {
+          target.int32(values[i] as number);
+        }
+        return;
+      case "uint32":
+        for (let i = 0; i < length; i++) {
+          target.uint32(values[i] as number);
+        }
+        return;
+      case "int64":
+        for (let i = 0; i < length; i++) {
+          target.int64(values[i] as bigint | number);
+        }
+        return;
+      case "uint64":
+        for (let i = 0; i < length; i++) {
+          target.uint64(values[i] as bigint | number);
+        }
+        return;
+      case "float32":
+        for (let i = 0; i < length; i++) {
+          target.float32(values[i] as number);
+        }
+        return;
+      case "float64":
+        for (let i = 0; i < length; i++) {
+          target.float64(values[i] as number);
+        }
+        return;
+      case "time":
+      case "duration":
+        for (let i = 0; i < length; i++) {
+          target.time(values[i] as Time);
+        }
+        return;
+    }
+  };
+}
 
 function writeFields(fields: readonly FieldWriter[], target: WriteTarget, message: unknown): void {
   for (const field of fields) {
@@ -364,9 +334,9 @@ function createWriterAndSizeCalculator(types: MessageDefinition[]): WriterAndSiz
       }
       if (field.isArray === true) {
         const fixedLength = field.arrayLength;
-        const elementSize =
-          field.isComplex === true ? undefined : fixedSizeTypes.get(field.type as FixedSizeTypes);
-        const writeArray = primitiveArrayWriters.get(field.type);
+        const elementType = field.type as FixedSizeTypes;
+        const elementSize = field.isComplex === true ? undefined : fixedSizeTypes.get(elementType);
+        const writeArray = elementSize == undefined ? undefined : createArrayWriter(elementType);
         fields.push((target, message) => {
           const values = message[name] as ArrayLike<unknown>;
           const length = fixedLength ?? values.length;
