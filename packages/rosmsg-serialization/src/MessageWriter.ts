@@ -393,19 +393,19 @@ function createWriterAndSizeCalculator(types: MessageDefinition[]): WriterAndSiz
   }
   const rootFields = typeFields.get(rootType)!;
   return {
-    writer(value: unknown, data: Uint8Array): Uint8Array {
-      const message = value as Record<string, unknown>;
+    writer(message: unknown, data: Uint8Array): Uint8Array {
+      const record = message as Record<string, unknown>;
       const writer = new StandardTypeWriter(data);
       for (const writeField of rootFields) {
-        writeField(writer, message);
+        writeField(writer, record);
       }
       return writer.data;
     },
-    byteSizeCalculator(value: unknown): number {
-      const message = value as Record<string, unknown>;
+    byteSizeCalculator(message: unknown): number {
+      const record = message as Record<string, unknown>;
       const calculator = new StandardTypeOffsetCalculator();
       for (const writeField of rootFields) {
-        writeField(calculator, message);
+        writeField(calculator, record);
       }
       return calculator.offset;
     },
