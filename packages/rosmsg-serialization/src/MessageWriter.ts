@@ -196,8 +196,8 @@ type WriteTarget = StandardTypeWriter | StandardTypeOffsetCalculator;
 type ValueWriter = (target: WriteTarget, value: unknown) => void;
 type FieldWriter = (target: WriteTarget, message: Record<string, unknown>) => void;
 
-// Keep direct calls in both primitive writer maps. A shared higher-order
-// function was much slower in V8 benchmarks, especially for mixed arrays.
+// Keep direct calls for scalar fields. A shared higher-order function was
+// slower in V8 benchmarks with mixed field types.
 const primitiveWriters = new Map<string, ValueWriter>([
   ["string", (target, value) => target.string(value as string)],
   ["bool", (target, value) => target.bool(value as boolean)],
@@ -239,6 +239,8 @@ function writeByteArray(
   }
 }
 
+// Keep the type-specific loops. A shared loop calling target[type](...) was
+// much slower in V8 benchmarks with multiple array types.
 const primitiveArrayWriters = new Map<string, ArrayWriter>([
   [
     "bool",
