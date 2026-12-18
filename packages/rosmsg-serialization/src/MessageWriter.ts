@@ -334,12 +334,6 @@ const primitiveArrayWriters = new Map<string, ArrayWriter>([
   ],
 ]);
 
-function writeFields(fields: readonly FieldWriter[], target: WriteTarget, message: unknown): void {
-  for (const field of fields) {
-    field(target, message as Record<string, unknown>);
-  }
-}
-
 function createWriterAndSizeCalculator(types: MessageDefinition[]): WriterAndSizeCalculator {
   if (types.length === 0) {
     throw new Error("no types given");
@@ -361,7 +355,10 @@ function createWriterAndSizeCalculator(types: MessageDefinition[]): WriterAndSiz
       if (field.isComplex === true) {
         const subFields = typeFields.get(resolveMessageDefinition(types, field.type))!;
         writeValue = (target, value) => {
-          writeFields(subFields, target, value);
+          const message = value as Record<string, unknown>;
+          for (const writeField of subFields) {
+            writeField(target, message);
+          }
         };
       } else {
         writeValue = primitiveWriters.get(field.type)!;
@@ -396,14 +393,20 @@ function createWriterAndSizeCalculator(types: MessageDefinition[]): WriterAndSiz
   }
   const rootFields = typeFields.get(rootType)!;
   return {
-    writer(message: unknown, data: Uint8Array): Uint8Array {
+    writer(value: unknown, data: Uint8Array): Uint8Array {
+      const message = value as Record<string, unknown>;
       const writer = new StandardTypeWriter(data);
-      writeFields(rootFields, writer, message);
+      for (const writeField of rootFields) {
+        writeField(writer, message);
+      }
       return writer.data;
     },
-    byteSizeCalculator(message: unknown): number {
+    byteSizeCalculator(value: unknown): number {
+      const message = value as Record<string, unknown>;
       const calculator = new StandardTypeOffsetCalculator();
-      writeFields(rootFields, calculator, message);
+      for (const writeField of rootFields) {
+        writeField(calculator, message);
+      }
       return calculator.offset;
     },
   };
