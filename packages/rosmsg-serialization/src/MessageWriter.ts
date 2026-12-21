@@ -365,7 +365,9 @@ function writeArrayField(
 
 function writeMessageFields(writer: StandardTypeWriter, fields: Field[], message: unknown): void {
   const record = message as Record<string, unknown>;
-  for (const field of fields) {
+  // eslint-disable-next-line @typescript-eslint/prefer-for-of -- V8 skipped inlining with for...of in benchmarks.
+  for (let index = 0; index < fields.length; index++) {
+    const field = fields[index]!;
     const value = record[field.name];
     // Keep the direct calls. Per-field callbacks are much slower in V8 with mixed schemas.
     switch (field.type) {
