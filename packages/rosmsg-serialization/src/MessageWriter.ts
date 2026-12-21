@@ -192,28 +192,35 @@ type WriterAndSizeCalculator = {
   byteSizeCalculator: (message: unknown) => number;
 };
 
-type WriteTarget = StandardTypeWriter | StandardTypeOffsetCalculator;
-type ValueWriter = (target: WriteTarget, value: unknown) => void;
-type FieldWriter = (target: WriteTarget, message: Record<string, unknown>) => void;
+// Resolve ROS names once so V8 can use a numeric switch in the write loop.
+const FieldType = {
+  string: 0,
+  bool: 1,
+  int8: 2,
+  uint8: 3,
+  int16: 4,
+  uint16: 5,
+  int32: 6,
+  uint32: 7,
+  int64: 8,
+  uint64: 9,
+  float32: 10,
+  float64: 11,
+  time: 12,
+  duration: 13,
+  message: 14,
+  array: 15,
+} as const;
+type FieldType = (typeof FieldType)[keyof typeof FieldType];
 
-// Keep direct calls for scalar fields. A shared higher-order function was
-// slower in V8 benchmarks with mixed field types.
-const primitiveWriters = new Map<string, ValueWriter>([
-  ["string", (target, value) => target.string(value as string)],
-  ["bool", (target, value) => target.bool(value as boolean)],
-  ["int8", (target, value) => target.int8(value as number)],
-  ["uint8", (target, value) => target.uint8(value as number)],
-  ["int16", (target, value) => target.int16(value as number)],
-  ["uint16", (target, value) => target.uint16(value as number)],
-  ["int32", (target, value) => target.int32(value as number)],
-  ["uint32", (target, value) => target.uint32(value as number)],
-  ["int64", (target, value) => target.int64(value as bigint | number)],
-  ["uint64", (target, value) => target.uint64(value as bigint | number)],
-  ["float32", (target, value) => target.float32(value as number)],
-  ["float64", (target, value) => target.float64(value as number)],
-  ["time", (target, value) => target.time(value as Time)],
-  ["duration", (target, value) => target.duration(value as Time)],
-]);
+type Field = {
+  name: string;
+  type: FieldType;
+  subFields: Field[] | undefined;
+  arrayLength: number | undefined;
+  elementSize: number | undefined;
+  writeArray: ArrayWriter | undefined;
+};
 
 type ArrayWriter = (target: StandardTypeWriter, values: ArrayLike<unknown>, length: number) => void;
 
@@ -334,13 +341,129 @@ const primitiveArrayWriters = new Map<string, ArrayWriter>([
   ],
 ]);
 
+function writeArrayField(
+  writer: StandardTypeWriter,
+  field: Field,
+  values: ArrayLike<unknown>,
+): void {
+  const length = field.arrayLength ?? values.length;
+  if (field.arrayLength == undefined) {
+    writer.uint32(length);
+  }
+  if (field.subFields != undefined) {
+    for (let index = 0; index < length; index++) {
+      writeMessageFields(writer, field.subFields, values[index]);
+    }
+  } else if (field.writeArray != undefined) {
+    field.writeArray(writer, values, length);
+  } else {
+    for (let index = 0; index < length; index++) {
+      writer.string(values[index] as string);
+    }
+  }
+}
+
+function writeMessageFields(writer: StandardTypeWriter, fields: Field[], message: unknown): void {
+  const record = message as Record<string, unknown>;
+  for (const field of fields) {
+    const value = record[field.name];
+    // Keep the direct calls. Per-field callbacks are much slower in V8 with mixed schemas.
+    switch (field.type) {
+      case FieldType.string:
+        writer.string(value as string);
+        break;
+      case FieldType.bool:
+        writer.bool(value as boolean);
+        break;
+      case FieldType.int8:
+        writer.int8(value as number);
+        break;
+      case FieldType.uint8:
+        writer.uint8(value as number);
+        break;
+      case FieldType.int16:
+        writer.int16(value as number);
+        break;
+      case FieldType.uint16:
+        writer.uint16(value as number);
+        break;
+      case FieldType.int32:
+        writer.int32(value as number);
+        break;
+      case FieldType.uint32:
+        writer.uint32(value as number);
+        break;
+      case FieldType.int64:
+        writer.int64(value as bigint | number);
+        break;
+      case FieldType.uint64:
+        writer.uint64(value as bigint | number);
+        break;
+      case FieldType.float32:
+        writer.float32(value as number);
+        break;
+      case FieldType.float64:
+        writer.float64(value as number);
+        break;
+      case FieldType.time:
+        writer.time(value as Time);
+        break;
+      case FieldType.duration:
+        writer.duration(value as Time);
+        break;
+      case FieldType.message:
+        writeMessageFields(writer, field.subFields!, value);
+        break;
+      case FieldType.array:
+        writeArrayField(writer, field, value as ArrayLike<unknown>);
+        break;
+    }
+  }
+}
+
+function calculateMessageSize(
+  calculator: StandardTypeOffsetCalculator,
+  fields: Field[],
+  message: unknown,
+): void {
+  const record = message as Record<string, unknown>;
+  for (const field of fields) {
+    if (field.type !== FieldType.array) {
+      if (field.subFields != undefined) {
+        calculateMessageSize(calculator, field.subFields, record[field.name]);
+      } else if (field.elementSize != undefined) {
+        calculator.offset += field.elementSize;
+      } else {
+        calculator.string(record[field.name] as string);
+      }
+      continue;
+    }
+    const values = record[field.name] as ArrayLike<unknown>;
+    const length = field.arrayLength ?? values.length;
+    if (field.arrayLength == undefined) {
+      calculator.uint32();
+    }
+    if (field.elementSize != undefined) {
+      calculator.offset += length * field.elementSize;
+    } else if (field.subFields != undefined) {
+      for (let index = 0; index < length; index++) {
+        calculateMessageSize(calculator, field.subFields, values[index]);
+      }
+    } else {
+      for (let index = 0; index < length; index++) {
+        calculator.string(values[index] as string);
+      }
+    }
+  }
+}
+
 function createWriterAndSizeCalculator(types: MessageDefinition[]): WriterAndSizeCalculator {
   if (types.length === 0) {
     throw new Error("no types given");
   }
   validateMessageDefinitionsForCodegen(types);
   const rootType = types.find((type) => type.name == undefined) ?? types[0]!;
-  const typeFields = new Map<MessageDefinition, FieldWriter[]>();
+  const typeFields = new Map<MessageDefinition, Field[]>();
   for (const type of types) {
     typeFields.set(type, []);
   }
@@ -350,63 +473,42 @@ function createWriterAndSizeCalculator(types: MessageDefinition[]): WriterAndSiz
       if (field.isConstant === true) {
         continue;
       }
-      const name = field.name;
-      let writeValue: ValueWriter;
-      if (field.isComplex === true) {
-        const subFields = typeFields.get(resolveMessageDefinition(types, field.type))!;
-        writeValue = (target, value) => {
-          const message = value as Record<string, unknown>;
-          for (const writeField of subFields) {
-            writeField(target, message);
-          }
-        };
-      } else {
-        writeValue = primitiveWriters.get(field.type)!;
-      }
+      const subFields =
+        field.isComplex === true
+          ? typeFields.get(resolveMessageDefinition(types, field.type))!
+          : undefined;
+      let fieldType: FieldType;
       if (field.isArray === true) {
-        const fixedLength = field.arrayLength;
-        const elementSize =
-          field.isComplex === true ? undefined : fixedSizeTypes.get(field.type as FixedSizeTypes);
-        const writeArray = primitiveArrayWriters.get(field.type);
-        fields.push((target, message) => {
-          const values = message[name] as ArrayLike<unknown>;
-          const length = fixedLength ?? values.length;
-          if (fixedLength == undefined) {
-            target.uint32(length);
-          }
-          if (elementSize == undefined || writeArray == undefined) {
-            for (let index = 0; index < length; index++) {
-              writeValue(target, values[index]);
-            }
-          } else if (target instanceof StandardTypeOffsetCalculator) {
-            target.offset += length * elementSize;
-          } else {
-            writeArray(target, values, length);
-          }
-        });
+        fieldType = FieldType.array;
+      } else if (subFields != undefined) {
+        fieldType = FieldType.message;
       } else {
-        fields.push((target, message) => {
-          writeValue(target, message[name]);
-        });
+        fieldType = FieldType[field.type as keyof typeof FieldType];
       }
+      fields.push({
+        name: field.name,
+        type: fieldType,
+        subFields,
+        arrayLength: field.arrayLength,
+        elementSize:
+          subFields == undefined ? fixedSizeTypes.get(field.type as FixedSizeTypes) : undefined,
+        writeArray:
+          field.isArray === true && subFields == undefined
+            ? primitiveArrayWriters.get(field.type)
+            : undefined,
+      });
     }
   }
   const rootFields = typeFields.get(rootType)!;
   return {
     writer(message: unknown, data: Uint8Array): Uint8Array {
-      const record = message as Record<string, unknown>;
       const writer = new StandardTypeWriter(data);
-      for (const writeField of rootFields) {
-        writeField(writer, record);
-      }
+      writeMessageFields(writer, rootFields, message);
       return writer.data;
     },
     byteSizeCalculator(message: unknown): number {
-      const record = message as Record<string, unknown>;
       const calculator = new StandardTypeOffsetCalculator();
-      for (const writeField of rootFields) {
-        writeField(calculator, record);
-      }
+      calculateMessageSize(calculator, rootFields, message);
       return calculator.offset;
     },
   };

@@ -282,6 +282,19 @@ describe("MessageWriter", () => {
   });
 
   describe("array", () => {
+    it("sizes nested fixed-width fields without reading their values", () => {
+      const writer = new MessageWriter(
+        parseMessageDefinition("test/Item[] items\n===\nMSG: test/Item\nuint16 id\nstring label"),
+      );
+      const item = {
+        get id(): never {
+          throw new Error("Unexpected field access");
+        },
+        label: "abc",
+      };
+      expect(writer.calculateByteSize({ items: [item] })).toBe(4 + 2 + 4 + 3);
+    });
+
     it("sizes fixed-width elements without reading them", () => {
       const writer = new MessageWriter(parseMessageDefinition("float64[] values\nuint16[3] ids"));
       const values = {
