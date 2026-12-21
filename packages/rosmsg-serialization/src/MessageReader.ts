@@ -11,7 +11,7 @@ import { MessageDefinition } from "@foxglove/message-definition";
 
 import decodeString from "./decodeString";
 import { resolveMessageDefinition } from "./resolveMessageDefinition";
-import { validateMessageDefinitionsForCodegen } from "./validateMessageDefinitions";
+import { validateMessageDefinitions } from "./validateMessageDefinitions";
 
 type TypedArray =
   | Int8Array
@@ -198,7 +198,7 @@ export const createParsers = ({
   if (definitions.length === 0) {
     throw new Error(`no types given`);
   }
-  validateMessageDefinitionsForCodegen(definitions);
+  validateMessageDefinitions(definitions);
 
   const unnamedTypes = definitions.filter((type) => !type.name);
   if (unnamedTypes.length > 1) {

@@ -1,9 +1,10 @@
 import { MessageDefinition, MessageDefinitionField } from "@foxglove/message-definition";
 
 import { createParsers, StandardTypeReader } from ".";
-import { deserializers, fixedSizeTypes, FixedSizeTypes } from "./BuiltinDeserialize";
+import { deserializers } from "./BuiltinDeserialize";
+import { fixedSizeTypes, FixedSizeTypes } from "./fixedSizeTypes";
 import { resolveMessageDefinition } from "./resolveMessageDefinition";
-import { validateMessageDefinitionsForCodegen } from "./validateMessageDefinitions";
+import { validateMessageDefinitions } from "./validateMessageDefinitions";
 
 const builtinSizes = {
   // strings are the only builtin type that are variable size
@@ -223,7 +224,7 @@ function getterFunction(field: MessageDefinitionField, typeName: string): string
 export default function buildReader(
   definitions: readonly MessageDefinition[],
 ): SerializedMessageReader {
-  validateMessageDefinitionsForCodegen(definitions);
+  validateMessageDefinitions(definitions);
   for (const type of definitions) {
     for (const field of type.definitions) {
       if (field.isConstant !== true && (field.name === "toObject" || field.name === "toJSON")) {

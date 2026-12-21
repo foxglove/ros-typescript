@@ -9,10 +9,10 @@
 
 import { MessageDefinition } from "@foxglove/message-definition";
 
-import { fixedSizeTypes, FixedSizeTypes } from "./BuiltinDeserialize";
+import { fixedSizeTypes, FixedSizeTypes } from "./fixedSizeTypes";
 import { resolveMessageDefinition } from "./resolveMessageDefinition";
 import { stringLengthUtf8 } from "./stringLengthUtf8";
-import { validateMessageDefinitionsForCodegen } from "./validateMessageDefinitions";
+import { validateMessageDefinitions } from "./validateMessageDefinitions";
 
 export interface Time {
   // whole seconds
@@ -31,72 +31,19 @@ class StandardTypeOffsetCalculator {
   offset = 0;
 
   // Returns the current offset and increments the next offset by `byteCount`.
-  _incrementAndReturn(byteCount: number): number {
+  advance(byteCount: number): number {
     const offset = this.offset;
     this.offset += byteCount;
     return offset;
   }
 
-  // The following are used in the StandardTypeWriter.
   string(value: string): number {
     // uint32 length
     if (typeof value !== "string") {
       throw new Error(`Expected string but got ${typeof value}`);
     }
     const length = 4 + stringLengthUtf8(value);
-    return this._incrementAndReturn(length);
-  }
-
-  bool(): number {
-    return this.uint8();
-  }
-
-  int8(): number {
-    return this._incrementAndReturn(1);
-  }
-
-  uint8(): number {
-    return this._incrementAndReturn(1);
-  }
-
-  int16(): number {
-    return this._incrementAndReturn(2);
-  }
-
-  uint16(): number {
-    return this._incrementAndReturn(2);
-  }
-
-  int32(): number {
-    return this._incrementAndReturn(4);
-  }
-
-  uint32(): number {
-    return this._incrementAndReturn(4);
-  }
-
-  float32(): number {
-    return this._incrementAndReturn(4);
-  }
-
-  float64(): number {
-    return this._incrementAndReturn(8);
-  }
-
-  int64(): number {
-    return this._incrementAndReturn(8);
-  }
-
-  uint64(): number {
-    return this._incrementAndReturn(8);
-  }
-
-  time(): number {
-    return this._incrementAndReturn(8);
-  }
-
-  duration(): number {
-    return this._incrementAndReturn(8);
+    return this.advance(length);
   }
 }
 
@@ -139,51 +86,51 @@ class StandardTypeWriter {
   }
 
   int8(value: number): void {
-    this.view.setInt8(this.offsetCalculator.int8(), value);
+    this.view.setInt8(this.offsetCalculator.advance(1), value);
   }
 
   uint8(value: number): void {
-    this.view.setUint8(this.offsetCalculator.uint8(), value);
+    this.view.setUint8(this.offsetCalculator.advance(1), value);
   }
 
   int16(value: number): void {
-    this.view.setInt16(this.offsetCalculator.int16(), value, true);
+    this.view.setInt16(this.offsetCalculator.advance(2), value, true);
   }
 
   uint16(value: number): void {
-    this.view.setUint16(this.offsetCalculator.uint16(), value, true);
+    this.view.setUint16(this.offsetCalculator.advance(2), value, true);
   }
 
   int32(value: number): void {
-    this.view.setInt32(this.offsetCalculator.int32(), value, true);
+    this.view.setInt32(this.offsetCalculator.advance(4), value, true);
   }
 
   uint32(value: number): void {
-    this.view.setUint32(this.offsetCalculator.uint32(), value, true);
+    this.view.setUint32(this.offsetCalculator.advance(4), value, true);
   }
 
   float32(value: number): void {
-    this.view.setFloat32(this.offsetCalculator.float32(), value, true);
+    this.view.setFloat32(this.offsetCalculator.advance(4), value, true);
   }
 
   float64(value: number): void {
-    this.view.setFloat64(this.offsetCalculator.float64(), value, true);
+    this.view.setFloat64(this.offsetCalculator.advance(8), value, true);
   }
 
   int64(value: bigint | number): void {
-    this.view.setBigInt64(this.offsetCalculator.int64(), BigInt(value), true);
+    this.view.setBigInt64(this.offsetCalculator.advance(8), BigInt(value), true);
   }
 
   uint64(value: bigint | number): void {
-    this.view.setBigUint64(this.offsetCalculator.uint64(), BigInt(value), true);
+    this.view.setBigUint64(this.offsetCalculator.advance(8), BigInt(value), true);
   }
 
   time(time: Time): void {
-    writeTime(time, this.view, this.offsetCalculator.time());
+    writeTime(time, this.view, this.offsetCalculator.advance(8));
   }
 
   duration(time: Time): void {
-    writeTime(time, this.view, this.offsetCalculator.time());
+    writeTime(time, this.view, this.offsetCalculator.advance(8));
   }
 }
 
@@ -249,6 +196,14 @@ function writeByteArray(
 // Keep the type-specific loops. A shared loop calling target[type](...) was
 // much slower in V8 benchmarks with multiple array types.
 const primitiveArrayWriters = new Map<string, ArrayWriter>([
+  [
+    "string",
+    (target, values, length) => {
+      for (let index = 0; index < length; index++) {
+        target.string(values[index] as string);
+      }
+    },
+  ],
   [
     "bool",
     (target, values, length) => {
@@ -354,12 +309,8 @@ function writeArrayField(
     for (let index = 0; index < length; index++) {
       writeMessageFields(writer, field.subFields, values[index]);
     }
-  } else if (field.writeArray != undefined) {
-    field.writeArray(writer, values, length);
   } else {
-    for (let index = 0; index < length; index++) {
-      writer.string(values[index] as string);
-    }
+    field.writeArray!(writer, values, length);
   }
 }
 
@@ -443,7 +394,7 @@ function calculateMessageSize(
     const values = record[field.name] as ArrayLike<unknown>;
     const length = field.arrayLength ?? values.length;
     if (field.arrayLength == undefined) {
-      calculator.uint32();
+      calculator.advance(4);
     }
     if (field.elementSize != undefined) {
       calculator.offset += length * field.elementSize;
@@ -463,7 +414,7 @@ function createWriterAndSizeCalculator(types: MessageDefinition[]): WriterAndSiz
   if (types.length === 0) {
     throw new Error("no types given");
   }
-  validateMessageDefinitionsForCodegen(types);
+  validateMessageDefinitions(types);
   const rootType = types.find((type) => type.name == undefined) ?? types[0]!;
   const typeFields = new Map<MessageDefinition, Field[]>();
   for (const type of types) {
