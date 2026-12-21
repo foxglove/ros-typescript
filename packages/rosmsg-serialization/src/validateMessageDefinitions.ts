@@ -53,9 +53,7 @@ function assertValidArrayLength(arrayLength: number | undefined): void {
   }
 }
 
-export function validateMessageDefinitionsForCodegen(
-  definitions: readonly MessageDefinition[],
-): void {
+export function validateMessageDefinitions(definitions: readonly MessageDefinition[]): void {
   const names = new Set<string | undefined>();
   for (const type of definitions) {
     if (names.has(type.name)) {
