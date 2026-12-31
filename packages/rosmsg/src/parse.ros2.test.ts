@@ -1065,6 +1065,7 @@ string<=0_1[] padded_labels [' x ']
     "uint8[1024_] payload",
     "uint8[1__024] payload",
     "uint8[0x4_00] payload",
+    "uint8[١_٢] payload",
     "uint8[-1_024] payload",
     "uint8[0_0] payload",
     "uint8[4_294_967_296] payload",
@@ -1080,6 +1081,12 @@ string<=0_1[] padded_labels [' x ']
     "uint8[0_1] payload [0x1g]",
     "uint8[<=0_2] payload [1.5]",
     "uint8[<=0_2] payload [0b1_0000_0000]",
+    "uint64[0_2] values [1,]",
+    "uint64[<=0_2] values [18_446_744_073_709_551_616]",
+    "int64[<=0_2] values [-0x_8000000000000001]",
+    "float32[<=0_2] values [1oops]",
+    "float64[<=0_2] values [1e+]",
+    "float64[<=0_2] values [1__0]",
     "string<=0_3 label 'four'",
     "wstring<=0_1 label ' x '",
     "string<=0[<=0_2] labels",
@@ -1103,9 +1110,25 @@ string<=0_1[] padded_labels [' x ']
     ]);
   });
 
+  it("preserves exact wide integers and valid floats on grouped arrays", () => {
+    const [definition] = parse(
+      `uint64[0_2] wide [18_446_744_073_709_551_615, 0x_20_00_00_00_00_00_01]
+int64[<=0_3] signed [-0x_8000000000000000, +0o_17, 0b_101]
+float32[<=0_3] finite [.5, -0., 1_2.5e-0_1]
+float64[<=0_4] special [-iNF, +infinity, -NaN, 1e309]`,
+      { ros2: true },
+    );
+    expect(definition?.definitions).toMatchObject([
+      { defaultValue: [18446744073709551615n, 9007199254740993n] },
+      { defaultValue: [-9223372036854775808n, 15n, 5n] },
+      { defaultValue: [0.5, -0, 1.25] },
+      { defaultValue: [-Infinity, Infinity, NaN, Infinity] },
+    ]);
+  });
+
   it("preserves historical defaults on fields with plain dimensions", () => {
     const [definition] = parse(
-      "string<=3 label 'four'\nuint8[<=2] values [1oops]\nuint8[0] empty",
+      "string<=3 label 'four'\nuint8[<=2] values [1oops]\nuint8[0] empty\nuint64[2] wide [1,]\nfloat32[<=2] floating [1oops]",
       {
         ros2: true,
       },
@@ -1114,6 +1137,8 @@ string<=0_1[] padded_labels [' x ']
       { upperBound: 3, defaultValue: "four" },
       { arrayUpperBound: 2, defaultValue: [1] },
       { arrayLength: 0 },
+      { arrayLength: 2, defaultValue: [1n, 0n] },
+      { arrayUpperBound: 2, defaultValue: [1] },
     ]);
   });
 

@@ -6,6 +6,7 @@ import { MessageDefinition, MessageDefinitionField } from "@foxglove/message-def
  */
 
 const TYPE = String.raw`(?<type>[a-zA-Z0-9_/]+)`;
+// Limit grouped dimensions to ASCII decimal digits.
 const DECIMAL_DIMENSION = String.raw`(?:\d+|\+?\d+(?:_\d+)+)`;
 const STRING_BOUND = String.raw`(?:<=(?<stringBound>${DECIMAL_DIMENSION}))`;
 const ARRAY_BOUND = String.raw`(?:(?<unboundedArray>\[\])|\[(?<arrayLength>${DECIMAL_DIMENSION})\]|\[<=(?<arrayBound>${DECIMAL_DIMENSION})\])`;
@@ -47,8 +48,19 @@ const BUILTIN_TYPES = [
   "builtin_interfaces/msg/Duration",
 ];
 
-function parseBigIntLiteral(str: string, min: bigint, max: bigint) {
-  const value = BigInt(str);
+type NumericSyntax = "legacy" | "ros2";
+
+function parseBigIntLiteral(str: string, min: bigint, max: bigint, numericSyntax: NumericSyntax) {
+  let value: bigint;
+  if (numericSyntax === "ros2") {
+    const { negative, magnitude } = parseRos2IntegerParts(str);
+    value = BigInt(magnitude);
+    if (negative) {
+      value = -value;
+    }
+  } else {
+    value = BigInt(str);
+  }
   if (value < min || value > max) {
     throw new Error(`Number ${str} out of range [${min}, ${max}]`);
   }
@@ -58,14 +70,37 @@ function parseBigIntLiteral(str: string, min: bigint, max: bigint) {
 const ROS2_INTEGER_LITERAL =
   /^([+-]?)(\d+(?:_\d+)*|0[xX]_?[\da-fA-F]+(?:_[\da-fA-F]+)*|0[oO]_?[0-7]+(?:_[0-7]+)*|0[bB]_?[01]+(?:_[01]+)*)$/;
 
-function parseRos2Integer(str: string): number {
+function parseRos2IntegerParts(str: string): { negative: boolean; magnitude: string } {
   const match = ROS2_INTEGER_LITERAL.exec(str);
   if (match == undefined) {
-    return NaN;
+    throw new Error(`Invalid numeric literal: ${str}`);
   }
   const [, sign, magnitude] = match;
-  const value = Number(magnitude!.replace(/_/g, ""));
-  return sign === "-" ? -value : value;
+  return { negative: sign === "-", magnitude: magnitude!.replace(/_/g, "") };
+}
+
+function parseRos2Integer(str: string): number {
+  const { negative, magnitude } = parseRos2IntegerParts(str);
+  const value = Number(magnitude);
+  return negative ? -value : value;
+}
+
+const FLOAT_DIGITS = String.raw`\d+(?:_\d+)*`;
+const ROS2_FLOAT_LITERAL = new RegExp(
+  String.raw`^(?<sign>[+-]?)(?:(?<infinity>inf(?:inity)?)|nan|(?:${FLOAT_DIGITS}(?:\.(?:${FLOAT_DIGITS})?)?|\.${FLOAT_DIGITS})(?:e[+-]?${FLOAT_DIGITS})?)$`,
+  "i",
+);
+
+function parseRos2Float(str: string): number {
+  const match = ROS2_FLOAT_LITERAL.exec(str);
+  if (match == undefined) {
+    throw new Error(`Invalid floating-point literal: ${str}`);
+  }
+  const { sign, infinity } = match.groups!;
+  if (infinity != undefined) {
+    return sign === "-" ? -Infinity : Infinity;
+  }
+  return Number(str.replace(/_/g, ""));
 }
 
 function parseNumberLiteral(
@@ -104,7 +139,7 @@ const COMMA_OR_END_REGEX = /\s*(,)\s*|\s*$/y;
 function parseArrayLiteral(
   type: string,
   rawStr: string,
-  options: { readInteger: (str: string) => number; stringBound: number | undefined },
+  options: { numericSyntax: NumericSyntax; stringBound: number | undefined },
 ): boolean[] | bigint[] | number[] | string[] {
   if (!rawStr.startsWith("[") || !rawStr.endsWith("]")) {
     throw new Error("Array must start with [ and end with ]");
@@ -138,7 +173,7 @@ function parseArrayLiteral(
   }
   return str
     .split(",")
-    .map((part) => parsePrimitiveLiteral(type, part.trim(), options.readInteger)) as
+    .map((part) => parsePrimitiveLiteral(type, part.trim(), options.numericSyntax)) as
     | boolean[]
     | bigint[]
     | number[]
@@ -209,8 +244,9 @@ function parseStringLiteral(
 function parsePrimitiveLiteral(
   type: string,
   str: string,
-  readInteger: (str: string) => number = parseInt,
+  numericSyntax: NumericSyntax = "legacy",
 ): boolean | number | bigint | string {
+  const readInteger = numericSyntax === "ros2" ? parseRos2Integer : parseInt;
   switch (type) {
     case "bool":
       if (["true", "True", "1"].includes(str)) {
@@ -221,6 +257,9 @@ function parsePrimitiveLiteral(
       break;
     case "float32":
     case "float64": {
+      if (numericSyntax === "ros2") {
+        return parseRos2Float(str);
+      }
       const value = parseFloat(str);
       if (!Number.isNaN(value)) {
         return value;
@@ -240,9 +279,9 @@ function parsePrimitiveLiteral(
     case "uint32":
       return parseNumberLiteral(str, 0, 0xffffffff, readInteger);
     case "int64":
-      return parseBigIntLiteral(str, ~0x7fffffffffffffffn, 0x7fffffffffffffffn);
+      return parseBigIntLiteral(str, ~0x7fffffffffffffffn, 0x7fffffffffffffffn, numericSyntax);
     case "uint64":
-      return parseBigIntLiteral(str, 0n, 0xffffffffffffffffn);
+      return parseBigIntLiteral(str, 0n, 0xffffffffffffffffn, numericSyntax);
     case "string":
     case "wstring":
       return parseStringLiteral(str);
@@ -323,7 +362,7 @@ export function buildRos2Type(lines: { line: string }[]): MessageDefinition {
             defaultLiteral === "[]"
             ? []
             : parseArrayLiteral(type, defaultLiteral, {
-                readInteger: hasGroupedDimension ? parseRos2Integer : parseInt,
+                numericSyntax: hasGroupedDimension ? "ros2" : "legacy",
                 stringBound: hasGroupedDimension ? upperBound : undefined,
               })
           : undefined;

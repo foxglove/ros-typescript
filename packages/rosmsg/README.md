@@ -115,6 +115,8 @@ Prints:
 
 ## ROS 2 Definition Usage
 
+Fixed array lengths, sequence bounds, and string bounds accept ASCII decimal digits with a single underscore between digits, such as `uint8[1_024]` and `string<=1_024`.
+
 ```Typescript
 import { parse, stringify } from "@foxglove/rosmsg";
 
