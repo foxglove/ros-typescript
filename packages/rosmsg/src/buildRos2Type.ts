@@ -6,8 +6,9 @@ import { MessageDefinition, MessageDefinitionField } from "@foxglove/message-def
  */
 
 const TYPE = String.raw`(?<type>[a-zA-Z0-9_/]+)`;
-const STRING_BOUND = String.raw`(?:<=(?<stringBound>\d+))`;
-const ARRAY_BOUND = String.raw`(?:(?<unboundedArray>\[\])|\[(?<arrayLength>\d+)\]|\[<=(?<arrayBound>\d+)\])`;
+const DECIMAL_DIMENSION = String.raw`(?:\d+|\+?\d+(?:_\d+)+)`;
+const STRING_BOUND = String.raw`(?:<=(?<stringBound>${DECIMAL_DIMENSION}))`;
+const ARRAY_BOUND = String.raw`(?:(?<unboundedArray>\[\])|\[(?<arrayLength>${DECIMAL_DIMENSION})\]|\[<=(?<arrayBound>${DECIMAL_DIMENSION})\])`;
 const NAME = String.raw`(?<name>[a-zA-Z0-9_]+)`;
 const QUOTED_STRING = String.raw`'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"`;
 const COMMENT_TERMINATED_LITERAL = String.raw`(?:${QUOTED_STRING}|(?:\\.|[^\s'"#\\])(?:\\.|[^#\\])*)`;
@@ -65,11 +66,30 @@ function parseNumberLiteral(str: string, min: number, max: number): number {
   return value;
 }
 
+function parseDimension(
+  str: string | undefined,
+  max = Number.MAX_SAFE_INTEGER,
+): number | undefined {
+  if (str == undefined) {
+    return undefined;
+  }
+  // Keep the existing behavior for plain decimal dimensions.
+  if (!str.includes("_")) {
+    return parseInt(str);
+  }
+  const value = Number(str.replace(/_/g, ""));
+  if (value === 0 || value > max) {
+    throw new Error(`Dimension ${str} out of range [1, ${max}]`);
+  }
+  return value;
+}
+
 const LITERAL_REGEX = new RegExp(ARRAY_TERMINATED_LITERAL, "y");
 const COMMA_OR_END_REGEX = /\s*(,)\s*|\s*$/y;
 function parseArrayLiteral(
   type: string,
   rawStr: string,
+  stringBound?: number,
 ): boolean[] | bigint[] | number[] | string[] {
   if (!rawStr.startsWith("[") || !rawStr.endsWith("]")) {
     throw new Error("Array must start with [ and end with ]");
@@ -85,7 +105,7 @@ function parseArrayLiteral(
       LITERAL_REGEX.lastIndex = offset;
       let match = LITERAL_REGEX.exec(str);
       if (match) {
-        results.push(parseStringLiteral(match[0]));
+        results.push(parseStringLiteral(match[0], stringBound));
         offset = LITERAL_REGEX.lastIndex;
       }
 
@@ -108,7 +128,7 @@ function parseArrayLiteral(
     | string[];
 }
 
-function parseStringLiteral(maybeQuotedStr: string): string {
+function parseStringLiteral(maybeQuotedStr: string, bound?: number): string {
   let quoteThatMustBeEscaped = "";
   let str = maybeQuotedStr;
   for (const quote of ["'", '"']) {
@@ -119,6 +139,15 @@ function parseStringLiteral(maybeQuotedStr: string): string {
       quoteThatMustBeEscaped = quote;
       str = maybeQuotedStr.substring(quote.length, maybeQuotedStr.length - quote.length);
       break;
+    }
+  }
+  if (bound != undefined) {
+    // ROS 2 counts characters before interpreting escapes other than the surrounding quote.
+    const value = quoteThatMustBeEscaped
+      ? str.split(`\\${quoteThatMustBeEscaped}`).join(quoteThatMustBeEscaped)
+      : str;
+    if (Array.from(value.trim()).length > bound) {
+      throw new Error(`String array default element exceeds bound ${bound}`);
     }
   }
   if (
@@ -233,11 +262,17 @@ export function buildRos2Type(lines: { line: string }[]): MessageDefinition {
         defaultValue,
       } = match.groups!;
       const type = normalizeType(rawType!);
+      const hasGroupedDimension = [arrayLength, arrayBound, stringBound].some(
+        (dimension) => dimension?.includes("_") === true,
+      );
 
       if (stringBound != undefined && type !== "string" && type !== "wstring") {
         throw new Error(`Invalid string bound for type ${type}`);
       }
       if (constantValue != undefined) {
+        if (hasGroupedDimension) {
+          throw new Error(`Invalid constant type in line: '${line}'`);
+        }
         if (!/^[A-Z](?:_?[A-Z0-9]+)*$/.test(name!)) {
           throw new Error(`Invalid constant name: ${name!}`);
         }
@@ -249,21 +284,41 @@ export function buildRos2Type(lines: { line: string }[]): MessageDefinition {
       const isComplex = !BUILTIN_TYPES.includes(type);
       const isArray =
         unboundedArray != undefined || arrayLength != undefined || arrayBound != undefined;
+      const fixedLength = parseDimension(arrayLength, 0xffffffff);
+      const arrayUpperBound = parseDimension(arrayBound);
+      const upperBound = parseDimension(stringBound);
+      const defaultLiteral = defaultValue?.trim();
+      const arrayDefault =
+        isArray && defaultLiteral != undefined
+          ? hasGroupedDimension &&
+            !isComplex &&
+            type !== "time" &&
+            type !== "duration" &&
+            defaultLiteral === "[]"
+            ? []
+            : parseArrayLiteral(type, defaultLiteral, hasGroupedDimension ? upperBound : undefined)
+          : undefined;
+      // Apply ROS 2's default-size checks to newly supported grouped dimensions.
+      if (
+        arrayDefault != undefined &&
+        hasGroupedDimension &&
+        ((fixedLength != undefined && arrayDefault.length !== fixedLength) ||
+          (arrayUpperBound != undefined && arrayDefault.length > arrayUpperBound))
+      ) {
+        throw new Error(`Array default does not fit dimensions in line: '${line}'`);
+      }
       definitions.push({
         name: name!,
         type,
         isComplex: constantValue != undefined ? isComplex || undefined : isComplex,
         isConstant: constantValue != undefined || undefined,
         isArray: constantValue != undefined ? isArray || undefined : isArray,
-        arrayLength: arrayLength != undefined ? parseInt(arrayLength) : undefined,
-        arrayUpperBound: arrayBound != undefined ? parseInt(arrayBound) : undefined,
-        upperBound: stringBound != undefined ? parseInt(stringBound) : undefined,
+        arrayLength: fixedLength,
+        arrayUpperBound,
+        upperBound,
         defaultValue:
-          defaultValue != undefined
-            ? isArray
-              ? parseArrayLiteral(type, defaultValue.trim())
-              : parsePrimitiveLiteral(type, defaultValue.trim())
-            : undefined,
+          arrayDefault ??
+          (defaultLiteral != undefined ? parsePrimitiveLiteral(type, defaultLiteral) : undefined),
         value:
           constantValue != undefined
             ? parsePrimitiveLiteral(type, constantValue.trim())

@@ -1044,6 +1044,67 @@ string<=10[<=5] up_to_five_strings_up_to_ten_characters_each
     ]);
   });
 
+  it("parses grouped decimal dimensions like their plain equivalents", () => {
+    const fields = `
+uint8[1_024] payload
+uint8[0_1024] leading_zero
+uint8[+1_024] explicit_plus
+uint8[0_2] pair [1, 2]
+uint8[<=0_2] values [1, 2]
+string<=0_4 label
+string<=0_4[<=0_2] labels ['four']
+wstring<=0_1[] symbols ['🤖']
+string<=0_1[] padded_labels [' x ']
+`;
+    const plainFields = fields.replace(/\+?(\d+)_([0-9]+)/g, "$1$2");
+    expect(parse(fields, { ros2: true })).toEqual(parse(plainFields, { ros2: true }));
+  });
+
+  it.each([
+    "uint8[_1024] payload",
+    "uint8[1024_] payload",
+    "uint8[1__024] payload",
+    "uint8[0x4_00] payload",
+    "uint8[-1_024] payload",
+    "uint8[0_0] payload",
+    "uint8[4_294_967_296] payload",
+    "uint8[<=9_007_199_254_740_992] payload",
+    "string<=0_0 label",
+    "uint8<=0_4 payload",
+    "uint8[1_024] PAYLOAD=1",
+    "string<=0_4 LABEL='four'",
+    "uint8[0_2] payload [1]",
+    "uint8[0_2] payload []",
+    "uint8[<=0_1] payload [1, 2]",
+    "string<=0_3[] labels ['four']",
+    String.raw`string<=0_1[] labels ['\x61']`,
+  ])("rejects an invalid grouped dimension or default in %s", (line) => {
+    expect(() => parse(line, { ros2: true })).toThrow();
+  });
+
+  it("allows an empty default for a grouped bounded numeric sequence", () => {
+    const [definition] = parse("uint8[<=0_2] payload [] # comment", { ros2: true });
+    expect(definition?.definitions[0]).toMatchObject({ arrayUpperBound: 2, defaultValue: [] });
+  });
+
+  it("preserves grouped dimensions at their representable limits", () => {
+    const [definition] = parse(
+      "uint8[4_294_967_295] fixed\nuint8[<=9_007_199_254_740_991] bounded",
+      {
+        ros2: true,
+      },
+    );
+    expect(definition?.definitions).toMatchObject([
+      { arrayLength: 0xffffffff },
+      { arrayUpperBound: Number.MAX_SAFE_INTEGER },
+    ]);
+  });
+
+  it("rejects defaults on a grouped array of complex messages", () => {
+    const schema = "demo/msg/Child[<=0_2] children []\n===\nMSG: demo/msg/Child\nuint8 value";
+    expect(() => parse(schema, { ros2: true })).toThrow();
+  });
+
   it("does not mixup types with same name but different namespace", () => {
     const messageDefinition = `
       MSG: visualization_msgs/msg/Marker
