@@ -1076,10 +1076,45 @@ string<=0_1[] padded_labels [' x ']
     "uint8[0_2] payload [1]",
     "uint8[0_2] payload []",
     "uint8[<=0_1] payload [1, 2]",
+    "uint8[<=0_2] payload [1oops]",
+    "uint8[0_1] payload [0x1g]",
+    "uint8[<=0_2] payload [1.5]",
+    "uint8[<=0_2] payload [0b1_0000_0000]",
+    "string<=0_3 label 'four'",
+    "wstring<=0_1 label ' x '",
+    "string<=0[<=0_2] labels",
+    "string<=0_3[0] labels",
+    "string<=0_3[4294967296] labels",
     "string<=0_3[] labels ['four']",
     String.raw`string<=0_1[] labels ['\x61']`,
   ])("rejects an invalid grouped dimension or default in %s", (line) => {
     expect(() => parse(line, { ros2: true })).toThrow();
+  });
+
+  it("parses complete defaults on fields with grouped dimensions", () => {
+    const [definition] = parse(
+      `string<=0_4 label 'four'\nwstring<=0_1 symbol '🤖'\nint32[<=0_4] values [-0x_10, 0o10, +0b10, 1_024]`,
+      { ros2: true },
+    );
+    expect(definition?.definitions).toMatchObject([
+      { upperBound: 4, defaultValue: "four" },
+      { upperBound: 1, defaultValue: "🤖" },
+      { arrayUpperBound: 4, defaultValue: [-16, 8, 2, 1024] },
+    ]);
+  });
+
+  it("preserves historical defaults on fields with plain dimensions", () => {
+    const [definition] = parse(
+      "string<=3 label 'four'\nuint8[<=2] values [1oops]\nuint8[0] empty",
+      {
+        ros2: true,
+      },
+    );
+    expect(definition?.definitions).toMatchObject([
+      { upperBound: 3, defaultValue: "four" },
+      { arrayUpperBound: 2, defaultValue: [1] },
+      { arrayLength: 0 },
+    ]);
   });
 
   it("allows an empty default for a grouped bounded numeric sequence", () => {
